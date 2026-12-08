@@ -1,0 +1,34 @@
+{
+  "name": "jokers-gambit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "一款原创的单人扑克 Roguelike，零依赖可离线游玩。",
+  "license": "MIT",
+  "author": "Joker's Gambit contributors",
+  "keywords": [
+    "poker",
+    "roguelike",
+    "card-game",
+    "javascript",
+    "html5-game"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/regding/jokers-gambit.git"
+  },
+  "homepage": "https://github.com/regding/jokers-gambit#readme",
+  "bugs": {
+    "url": "https://github.com/regding/jokers-gambit/issues"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/run-all.mjs",
+    "test:watch": "node --test --watch tests/run-all.mjs",
+    "verify": "node --test tests/run-all.mjs",
+    "package": "node scripts/package.js"
+  }
+}

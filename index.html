@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0a1a16" />
+    <meta name="description" content="小丑赌局：一款原创的单人扑克 Roguelike。打出牌型、叠满小丑、击败 8 个底注。" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🃏</text></svg>" />
+    <title>小丑赌局 · Joker's Gambit</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <div class="felt-glow" aria-hidden="true"></div>
+      <div class="vignette" aria-hidden="true"></div>
+
+      <header class="topbar">
+        <button class="brand" data-action="to-title" title="返回标题">
+          <span class="brand-mark">🃏</span>
+          <span class="brand-text">
+            <span class="brand-title">小丑赌局</span>
+            <span class="brand-sub">JOKER'S GAMBIT</span>
+          </span>
+        </button>
+        <div class="top-stats">
+          <div class="top-stat">
+            <span class="top-label">底注</span>
+            <span class="top-value" id="ante-display">—</span>
+          </div>
+          <div class="top-stat wide">
+            <span class="top-label">盲注</span>
+            <span class="top-value" id="blind-display">—</span>
+          </div>
+          <div class="top-stat money">
+            <span class="top-label">金钱</span>
+            <span class="top-value" id="money-display">$4</span>
+          </div>
+        </div>
+        <div class="top-actions">
+          <button class="icon-btn" id="sound-toggle" title="音效开关" aria-label="音效开关">🔊</button>
+          <button class="icon-btn" id="deck-btn" title="查看牌组与牌型" aria-label="查看牌组与牌型">🂠</button>
+          <button class="icon-btn" id="faces-btn" title="牌面定制" aria-label="牌面定制">🎴</button>
+          <button class="icon-btn" id="help-btn" title="玩法说明" aria-label="玩法说明">?</button>
+        </div>
+      </header>
+
+      <main id="screen" aria-live="polite"></main>
+      <div id="score-layer" class="score-layer" aria-live="assertive"></div>
+      <div id="toast-layer" class="toast-layer" aria-live="polite"></div>
+      <div id="modal-layer" class="modal-layer"></div>
+    </div>
+    <script type="module" src="src/ui/main.js"></script>
+  </body>
+</html>
