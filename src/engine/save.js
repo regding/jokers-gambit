@@ -2,7 +2,8 @@ import { BOSSES } from '../data/blinds.js';
 import { Game } from './game.js';
 
 export const RUN_KEY = 'jokers-gambit-run';
-export const RUN_VERSION = 1;
+export const RUN_VERSION = 2;
+export const LEGACY_RUN_VERSIONS = [1];
 export const RESUMABLE_PHASES = ['select', 'playing', 'shop'];
 
 export function runMeta(game, seed = game.seedInput) {
@@ -41,7 +42,8 @@ export function createRunPayload(game, seed) {
 export function decodeRunPayload(text) {
   if (!text) return null;
   const parsed = typeof text === 'string' ? JSON.parse(text) : text;
-  if (!parsed || parsed.version !== RUN_VERSION || !parsed.snapshot) {
+  const supported = parsed?.version === RUN_VERSION || LEGACY_RUN_VERSIONS.includes(parsed?.version);
+  if (!parsed || !supported || !parsed.snapshot) {
     throw new Error('存档版本无效');
   }
   const game = Game.fromSnapshot(parsed.snapshot);

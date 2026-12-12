@@ -37,13 +37,14 @@ Actions taken:
 - Replaced the commit author with a project identity and a GitHub noreply email.
 - Started a fresh Git history for the public repository (the old private history is
   not pushed).
-- No analytics, accounts, telemetry, or server-side data collection exist.
+- No analytics, accounts, telemetry, or persistent server-side data collection exist;
+  LAN room state lives only in the running Node process memory.
 
 Only the public GitHub owner handle and repository URL are intentionally present.
 
 ## Verification
 
-- `npm test` — 96 tests passing.
+- `npm test` — 114 tests passing.
 - Syntax checks for all engine/UI/scripts/server files.
 - Release package generated and tests executed from the packaged directory.
 - Private/public repository visibility checked through GitHub CLI.

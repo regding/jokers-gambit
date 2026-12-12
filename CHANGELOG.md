@@ -2,6 +2,48 @@
 
 All notable changes to Joker's Gambit are documented here.
 
+## [1.1.0] — 2026-12-12
+
+Two-player co-op, local and over LAN.
+
+### Two-player gameplay
+
+- Co-op run: two players share money, jokers, consumables, shops and the blind
+  target, while each keeps a private 8-card hand, own discards and own score.
+- Six shared hands per blind (headliners that limit hands get a fair co-op
+  minimum), two discards per player and a 1.6x target scale.
+- Players alternate hands; different consecutive hand types build a shared
+  "sync" meter. At three points the active player can spend it on a team strike
+  that doubles the final multiplier.
+- Co-op-aware headliner rules, gold-card payout, iron-hook discard target and
+  per-player contribution stats / MVP at the end of the run.
+- Local hot-seat UI with both hands visible, active-player highlighting, sync
+  meter and team-strike button.
+
+### LAN multiplayer
+
+- Zero-dependency, server-authoritative LAN rooms with six-character codes,
+  random player tokens, join links, online presence and six-hour expiry.
+- Server-Sent Events push full state to both browsers; plain POST actions are
+  validated for phase and turn order, and the POST response carries a full
+  event fallback if SSE is still reconnecting.
+- Refresh recovery via session storage and a "resume room" menu action. Leaving
+  a room keeps the token and never overwrites the local solo/co-op save.
+- Shared shop purchases for both players; advancing the blind, endless mode and
+  restart are host-confirmed so one player cannot rush the other.
+- Offline guest seats can be reclaimed after a one-minute grace period.
+- Terminal prints the LAN URLs and invite links use the LAN address even when
+  the host opened `localhost`.
+- Save payload version 2 stores `coop` and both players while still loading
+  version 1 saves from the single-player release.
+
+### Verification
+
+- Added co-op engine tests, room-store tests and a real HTTP/SSE server test.
+- Added headless-browser smoke coverage for local co-op, team strike, payout,
+  shared shop, save/continue, LAN create/join, real-time sync and reconnection.
+- 114 automated tests passing.
+
 ## [1.0.0] — 2026-12-08
 
 First public release.

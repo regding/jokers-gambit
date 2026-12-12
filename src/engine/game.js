@@ -26,8 +26,13 @@ export const MAX_JOKERS = 5;
 export const MAX_CONSUMABLES = 2;
 export const MAX_SELECTED = 5;
 
+export const COOP_HANDS = 6;
+export const COOP_DISCARDS = 2;
+export const COOP_TARGET_SCALE = 1.6;
+export const COOP_SYNC_MAX = 3;
+
 export class Game {
-  constructor({ seed = Date.now(), deck = null } = {}) {
+  constructor({ seed = Date.now(), deck = null, coop = false, playerNames = [] } = {}) {
     this.seedInput = seed;
     this.seed = seedToNumber(seed);
     this._rng = mulberry32(this.seed);
@@ -38,6 +43,24 @@ export class Game {
     this.money = START_MONEY;
     this.ante = 1;
     this.blindIndex = 0;
+
+    this.coop = Boolean(coop);
+    this.players = this.coop
+      ? [0, 1].map((index) => ({
+          index,
+          name: String(playerNames[index] ?? `玩家 ${index + 1}`).slice(0, 16) || `玩家 ${index + 1}`,
+          hand: [],
+          discardsLeft: 0,
+          score: 0,
+          hands: 0,
+          bestHand: 0,
+        }))
+      : null;
+    this.turn = 0;
+    this.sync = 0;
+    this.lastPlayer = null;
+    this.lastHandType = null;
+    this.strikeArmed = false;
 
     this.masterDeck = (deck ?? createStandardDeck()).map((card) => ({
       ...card,
@@ -70,6 +93,85 @@ export class Game {
     };
   }
 
+  /* ------------------------------ co-op helpers ------------------------------ */
+
+  get currentHand() {
+    if (this.coop) return this.players?.[this.turn]?.hand ?? [];
+    return this.round?.hand ?? [];
+  }
+
+  set currentHand(cards) {
+    if (this.coop) {
+      if (this.players?.[this.turn]) this.players[this.turn].hand = cards;
+      return;
+    }
+    if (this.round) this.round.hand = cards;
+  }
+
+  get activePlayer() {
+    return this.coop ? this.players?.[this.turn] ?? null : null;
+  }
+
+  get currentDiscards() {
+    if (this.coop) return this.players?.[this.turn]?.discardsLeft ?? 0;
+    return this.round?.discardsLeft ?? 0;
+  }
+
+  canTeamStrike() {
+    return this.coop && this.sync >= COOP_SYNC_MAX;
+  }
+
+  armTeamStrike() {
+    if (!this.canTeamStrike()) return { ok: false, reason: '默契值还没攒满' };
+    this.strikeArmed = !this.strikeArmed;
+    return { ok: true, armed: this.strikeArmed };
+  }
+
+  applyTeamStrike(result) {
+    if (!result) return result;
+    const previousFinal = result.events.find((event) => event.kind === 'final');
+    const finalIndex = previousFinal ? result.events.indexOf(previousFinal) : -1;
+    const strikeEvent = {
+      kind: 'openingClown',
+      stat: 'xmult',
+      delta: 2,
+      chips: result.chips,
+      mult: result.mult * 2,
+      source: { type: 'team', name: '默契合击' },
+      text: '默契合击 ×2 倍数',
+    };
+    result.mult *= 2;
+    result.score = Math.max(0, Math.round(result.chips * result.mult));
+    if (finalIndex >= 0) {
+      result.events.splice(finalIndex, 0, strikeEvent);
+      result.events[finalIndex + 1] = {
+        ...previousFinal,
+        chips: result.chips,
+        mult: result.mult,
+        score: result.score,
+        text: `${result.chips} × ${result.mult} = ${result.score.toLocaleString('zh-CN')}`,
+      };
+    } else {
+      result.events.push(strikeEvent);
+    }
+    result.teamStrike = true;
+    this.sync = 0;
+    this.strikeArmed = false;
+    return result;
+  }
+
+  advanceCoopTurn(typeId, actor) {
+    const previousPlayer = this.lastPlayer;
+    if (previousPlayer !== null && previousPlayer !== actor) {
+      let gain = 1;
+      if (this.lastHandType && this.lastHandType !== typeId) gain += 1;
+      this.sync = Math.min(COOP_SYNC_MAX, this.sync + gain);
+    }
+    this.lastPlayer = actor;
+    this.lastHandType = typeId;
+    this.turn = this.turn === 0 ? 1 : 0;
+  }
+
   /* ------------------------------ lifecycle ------------------------------ */
 
   start() {
@@ -87,7 +189,8 @@ export class Game {
     const blind = BLINDS[this.blindIndex] ?? BLINDS[0];
     const boss = this.blindIndex === 2 ? BOSSES[this.anteBossId] : null;
     const base = getBlindTarget(this.ante, this.blindIndex);
-    const target = Math.round(base * (boss?.targetMultiplier ?? 1));
+    const coopScale = this.coop ? COOP_TARGET_SCALE : 1;
+    const target = Math.round(base * (boss?.targetMultiplier ?? 1) * coopScale);
     return {
       ante: this.ante,
       blindIndex: this.blindIndex,
@@ -106,6 +209,14 @@ export class Game {
     if (this.phase !== 'select') return { ok: false, reason: '现在不能开始盲注' };
     const info = this.getBlindInfo();
     const boss = info.boss;
+    const baseDiscards = boss?.discards ?? (this.coop ? COOP_DISCARDS : START_DISCARDS);
+    const baseHands = boss?.hands
+      ? this.coop
+        ? Math.max(2, boss.hands + 1)
+        : boss.hands
+      : this.coop
+        ? COOP_HANDS
+        : START_HANDS;
 
     this.round = {
       target: info.target,
@@ -113,8 +224,8 @@ export class Game {
       blindName: info.name,
       bossId: boss?.id ?? null,
       reward: info.reward,
-      handsLeft: boss?.hands ?? START_HANDS,
-      discardsLeft: boss?.discards ?? START_DISCARDS,
+      handsLeft: baseHands,
+      discardsLeft: this.coop ? 0 : baseDiscards,
       handSize: this.getHandSize(),
       hand: [],
       drawPile: shuffle(
@@ -129,6 +240,19 @@ export class Game {
       won: false,
     };
 
+    if (this.coop) {
+      this.players = this.players.map((player) => ({
+        ...player,
+        hand: [],
+        discardsLeft: Math.max(0, baseDiscards),
+      }));
+      this.turn = 0;
+      this.sync = 0;
+      this.lastPlayer = null;
+      this.lastHandType = null;
+      this.strikeArmed = false;
+    }
+
     for (const joker of this.jokers) {
       JOKERS[joker.defId]?.onRoundStart?.({ game: this, joker });
     }
@@ -136,7 +260,17 @@ export class Game {
     this.phase = 'playing';
     this.lastResult = null;
     this.lastPayout = null;
-    this.drawToHandSize();
+
+    if (this.coop) {
+      const active = this.turn;
+      for (let index = 0; index < 2; index += 1) {
+        this.turn = index;
+        this.drawToHandSize();
+      }
+      this.turn = active;
+    } else {
+      this.drawToHandSize();
+    }
 
     return { ok: true, blind: info };
   }
@@ -213,7 +347,7 @@ export class Game {
       card.debuffed = false;
       card.faceDown = false;
       this.applyBossCardState(card);
-      this.round.hand.push(card);
+      this.currentHand.push(card);
       drawn.push(card);
     }
     return drawn;
@@ -221,13 +355,13 @@ export class Game {
 
   drawToHandSize() {
     if (!this.round) return [];
-    return this.drawCards(Math.max(0, this.round.handSize - this.round.hand.length));
+    return this.drawCards(Math.max(0, this.round.handSize - this.currentHand.length));
   }
 
   getSelectedCards(ids) {
     if (!this.round) return [];
     const selected = new Set(ids);
-    return this.round.hand.filter((card) => selected.has(card.id));
+    return this.currentHand.filter((card) => selected.has(card.id));
   }
 
   validatePlay(ids) {
@@ -310,13 +444,14 @@ export class Game {
     };
   }
 
-  playHand(ids) {
+  playHand(ids, { strike = false } = {}) {
     const validation = this.validatePlay(ids);
     if (!validation.ok) return validation;
 
     const { cards: played, type, boss, blocked, blockReason } = validation;
+    const actor = this.coop ? this.turn : 0;
     const selected = new Set(played.map((card) => card.id));
-    const held = this.round.hand.filter((card) => !selected.has(card.id));
+    const held = this.currentHand.filter((card) => !selected.has(card.id));
     this.handPlayCounts[type.id] += 1;
 
     let result;
@@ -335,7 +470,7 @@ export class Game {
         jokers: this.jokers,
         game: {
           bossId: boss?.id ?? null,
-          discardsLeft: this.round.discardsLeft,
+          discardsLeft: this.currentDiscards,
           deckCount: this.round.drawPile.length,
           handsLeft: this.round.handsLeft,
           isFinalHand: this.round.handsLeft === 1,
@@ -350,11 +485,15 @@ export class Game {
       });
     }
 
+    if (this.coop && strike && !blocked && this.canTeamStrike()) {
+      this.applyTeamStrike(result);
+    }
+
     this.lastResult = result;
     this.money += result.moneyEarned;
     this.stats.moneyEarned += result.moneyEarned;
 
-    this.round.hand = this.round.hand.filter((card) => !selected.has(card.id));
+    this.currentHand = this.currentHand.filter((card) => !selected.has(card.id));
     for (const card of played) {
       if (!this.round.destroyed.has(card.id)) this.round.discardPile.push(card);
     }
@@ -366,30 +505,43 @@ export class Game {
     this.stats.handsPlayed += 1;
     this.stats.bestHand = Math.max(this.stats.bestHand, result.score);
 
+    if (this.coop && this.players?.[actor]) {
+      const player = this.players[actor];
+      player.score += result.score;
+      player.hands += 1;
+      player.bestHand = Math.max(player.bestHand, result.score);
+    }
+
     if (boss?.id === 'ironGrip') this.levelDownHand(type.id);
 
     const won = this.round.roundScore >= this.round.target;
     if (won) {
       const payout = this.finishRound(true);
-      return { ok: true, result, won: true, ended: true, payout };
+      return { ok: true, result, won: true, ended: true, payout, actor };
     }
 
     if (this.round.handsLeft <= 0) {
       this.finishRound(false);
-      return { ok: true, result, won: false, ended: true, payout: null };
+      return { ok: true, result, won: false, ended: true, payout: null, actor };
     }
 
-    this.drawToHandSize();
-    if (boss?.id === 'ironHook') this.hookDiscard(2);
+    if (this.coop) {
+      if (boss?.id === 'ironHook') this.hookDiscard(2);
+      this.advanceCoopTurn(type.id, actor);
+      this.drawToHandSize();
+    } else {
+      this.drawToHandSize();
+      if (boss?.id === 'ironHook') this.hookDiscard(2);
+    }
 
-    return { ok: true, result, won: false, ended: false };
+    return { ok: true, result, won: false, ended: false, actor };
   }
 
   discard(ids) {
     if (this.phase !== 'playing' || !this.round) {
       return { ok: false, reason: '当前不在回合中' };
     }
-    if (this.round.discardsLeft <= 0) return { ok: false, reason: '没有剩余弃牌次数' };
+    if (this.currentDiscards <= 0) return { ok: false, reason: '没有剩余弃牌次数' };
     if (!Array.isArray(ids)) return { ok: false, reason: '弃牌参数无效' };
 
     const unique = new Set(ids);
@@ -400,9 +552,13 @@ export class Game {
     const cards = this.getSelectedCards(unique);
     if (cards.length !== ids.length) return { ok: false, reason: '选中的牌不在手中' };
 
-    this.round.hand = this.round.hand.filter((card) => !unique.has(card.id));
+    this.currentHand = this.currentHand.filter((card) => !unique.has(card.id));
     this.round.discardPile.push(...cards);
-    this.round.discardsLeft -= 1;
+    if (this.coop) {
+      this.players[this.turn].discardsLeft = Math.max(0, this.players[this.turn].discardsLeft - 1);
+    } else {
+      this.round.discardsLeft -= 1;
+    }
     this.stats.discards += 1;
 
     for (const joker of this.jokers) {
@@ -417,9 +573,10 @@ export class Game {
     if (!this.round) return [];
     const discarded = [];
     for (let i = 0; i < count; i += 1) {
-      if (!this.round.hand.length) break;
-      const index = Math.floor(this.rng() * this.round.hand.length);
-      const [card] = this.round.hand.splice(index, 1);
+      const hand = this.currentHand;
+      if (!hand.length) break;
+      const index = Math.floor(this.rng() * hand.length);
+      const [card] = hand.splice(index, 1);
       this.round.discardPile.push(card);
       discarded.push(card);
     }
@@ -439,7 +596,10 @@ export class Game {
     const base = this.round.reward;
     const hands = this.round.handsLeft;
     const interest = Math.min(5, Math.floor(beforeMoney / 5));
-    const goldCards = this.round.hand.filter(
+    const heldAtEnd = this.coop
+      ? this.players.flatMap((player) => player.hand)
+      : this.round.hand;
+    const goldCards = heldAtEnd.filter(
       (card) => !card.debuffed && card.enhancement === 'gold',
     ).length;
     const gold = goldCards * 3;
@@ -680,7 +840,11 @@ export class Game {
     };
     this.masterDeck.forEach(apply);
     if (this.round) {
-      this.round.hand.forEach(apply);
+      if (this.coop) {
+        for (const player of this.players) player.hand.forEach(apply);
+      } else {
+        this.round.hand.forEach(apply);
+      }
       this.round.drawPile.forEach(apply);
       this.round.discardPile.forEach(apply);
     }
@@ -689,7 +853,13 @@ export class Game {
   removeCard(id) {
     this.masterDeck = this.masterDeck.filter((card) => card.id !== id);
     if (this.round) {
-      this.round.hand = this.round.hand.filter((card) => card.id !== id);
+      if (this.coop) {
+        for (const player of this.players) {
+          player.hand = player.hand.filter((card) => card.id !== id);
+        }
+      } else {
+        this.round.hand = this.round.hand.filter((card) => card.id !== id);
+      }
       this.round.drawPile = this.round.drawPile.filter((card) => card.id !== id);
       this.round.discardPile = this.round.discardPile.filter((card) => card.id !== id);
       this.round.destroyed?.add(id);
@@ -714,11 +884,14 @@ export class Game {
   }
 
   getDeckCounts() {
+    const hand = this.coop
+      ? this.players.reduce((total, player) => total + player.hand.length, 0)
+      : this.round?.hand.length ?? 0;
     return {
       deck: this.masterDeck.length,
       draw: this.round?.drawPile.length ?? 0,
       discard: this.round?.discardPile.length ?? 0,
-      hand: this.round?.hand.length ?? 0,
+      hand,
     };
   }
 
@@ -745,6 +918,13 @@ export class Game {
       planetsUsed: this.planetsUsed,
       bossPool: [...this.bossPool],
       anteBossId: this.anteBossId,
+      coop: this.coop,
+      players: this.coop ? this.players.map(clonePlayerData) : null,
+      turn: this.turn,
+      sync: this.sync,
+      lastPlayer: this.lastPlayer,
+      lastHandType: this.lastHandType,
+      strikeArmed: this.strikeArmed,
       round: this.round ? cloneRoundData(this.round) : null,
       shop: this.shop ? cloneShopData(this.shop) : null,
       stats: { ...this.stats },
@@ -757,19 +937,34 @@ export class Game {
     if (!Array.isArray(data.masterDeck) || data.masterDeck.length === 0) {
       throw new Error('存档缺少牌组');
     }
-    if (!['select', 'playing', 'shop'].includes(data.phase)) {
+    if (!['select', 'playing', 'shop', 'gameover', 'victory'].includes(data.phase)) {
       throw new Error('存档阶段无效');
     }
-    if (data.phase === 'playing' && (!data.round || !Array.isArray(data.round.hand))) {
+    if (
+      ['playing', 'gameover', 'victory'].includes(data.phase) &&
+      (!data.round || !Array.isArray(data.round.hand))
+    ) {
       throw new Error('进行中的回合数据缺失');
     }
     if (data.phase === 'shop' && (!data.shop || !Array.isArray(data.shop.items))) {
       throw new Error('商店数据缺失');
     }
+    const coop = Boolean(data.coop);
+    if (coop && (!Array.isArray(data.players) || data.players.length !== 2)) {
+      throw new Error('双人存档缺少玩家数据');
+    }
+    if (coop && data.phase === 'playing' && data.players.some((player) => !Array.isArray(player?.hand))) {
+      throw new Error('双人存档手牌数据缺失');
+    }
 
     const seedInput = data.seedInput ?? 'resume';
     const seed = Number.isFinite(Number(data.seed)) ? Number(data.seed) >>> 0 : seedToNumber(seedInput);
-    const game = new Game({ seed: seedInput, deck: data.masterDeck });
+    const game = new Game({
+      seed: seedInput,
+      deck: data.masterDeck,
+      coop,
+      playerNames: coop ? data.players.map((player) => player.name) : [],
+    });
     game.seed = seed;
     game._rng = mulberry32(seed);
     if (Number.isFinite(Number(data.rngState))) game._rng.setState(data.rngState);
@@ -813,6 +1008,22 @@ export class Game {
     game.anteBossId = BOSSES[data.anteBossId] ? data.anteBossId : game.anteBossId;
     game._uid = Math.max(0, Math.round(Number(data.uid) || 0));
     game.stats = { ...game.stats, ...(data.stats ?? {}) };
+    if (coop) {
+      game.players = data.players.map((player, index) => ({
+        index,
+        name: String(player.name ?? `玩家 ${index + 1}`).slice(0, 16),
+        hand: (player.hand ?? []).map(cloneCardData),
+        discardsLeft: Math.max(0, Math.round(Number(player.discardsLeft) || 0)),
+        score: Math.max(0, Number(player.score) || 0),
+        hands: Math.max(0, Math.round(Number(player.hands) || 0)),
+        bestHand: Math.max(0, Number(player.bestHand) || 0),
+      }));
+      game.turn = data.turn === 1 ? 1 : 0;
+      game.sync = Math.min(COOP_SYNC_MAX, Math.max(0, Math.round(Number(data.sync) || 0)));
+      game.lastPlayer = data.lastPlayer === 0 || data.lastPlayer === 1 ? data.lastPlayer : null;
+      game.lastHandType = data.lastHandType ?? null;
+      game.strikeArmed = Boolean(data.strikeArmed);
+    }
     game.round = data.round ? cloneRoundData(data.round) : null;
     if (game.round) game.round.destroyed = new Set(data.round.destroyed ?? []);
     game.shop = data.shop ? cloneShopData(data.shop) : null;
@@ -830,6 +1041,18 @@ function cloneCardData(card) {
     enhancement: card.enhancement ?? null,
     debuffed: Boolean(card.debuffed),
     faceDown: Boolean(card.faceDown),
+  };
+}
+
+function clonePlayerData(player) {
+  return {
+    index: player.index,
+    name: player.name,
+    hand: player.hand.map(cloneCardData),
+    discardsLeft: player.discardsLeft,
+    score: player.score,
+    hands: player.hands,
+    bestHand: player.bestHand,
   };
 }
 

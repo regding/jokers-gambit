@@ -29,6 +29,17 @@ test('builds and decodes a resumable run payload', () => {
   assert.equal(decoded.payload.meta.blind, payload.meta.blind);
 });
 
+test('legacy version 1 payloads still load', () => {
+  const game = new Game({ seed: 'LEGACY' });
+  game.start();
+  game.beginBlind();
+  const payload = createRunPayload(game, 'LEGACY');
+  payload.version = 1;
+  const decoded = decodeRunPayload(JSON.stringify(payload));
+  assert.equal(decoded.game.phase, 'playing');
+  assert.equal(decoded.payload.version, 1);
+});
+
 test('shop and blind-select payloads keep useful menu labels', () => {
   const game = new Game({ seed: 'META' });
   game.start();

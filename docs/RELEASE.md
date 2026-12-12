@@ -1,4 +1,4 @@
-# 发布检查单 · v1.0.0
+# 发布检查单 · v1.1.0
 
 ## 运行要求
 
@@ -6,6 +6,8 @@
 - `npm start` → http://localhost:4173
 - Windows 可双击 `play.bat`；macOS / Linux 可运行 `sh play.sh`。
 - 固定种子：`http://localhost:4173/?seed=SHOWCASE`
+- 局域网：同一 Wi-Fi 设备打开终端打印的 `http://<本机IP>:4173`；房主创建房间，
+  朋友用房间码或 `?room=ABCDEF` 邀请链接加入。
 
 ## 静音测试模式
 
@@ -25,13 +27,16 @@ http://localhost:4173/?silent=1
 
 | Key | 内容 |
 | --- | --- |
-| `jokers-gambit-run` | 自动存档（版本 1） |
-| `jokers-gambit-best` | 最高纪录 |
+| `jokers-gambit-run` | 自动存档（版本 2，含 `coop` 与双人玩家数据；兼容版本 1） |
+| `jokers-gambit-best` | 单人最高纪录 |
 | `jokers-gambit-sort` | 点数 / 花色排序偏好 |
 | `jokers-gambit-faces` | 牌面主题与自定义牌面 |
 | `jokers-gambit-sound` | 音效开关 |
+| `jokers-gambit-names` | 上次使用的玩家名字 |
+| `sessionStorage: jokers-gambit-lan-session` | 联机房间码 / 令牌，仅当前标签页 |
 
-- 每次 render 后自动保存进行中的 `select` / `playing` / `shop` 状态。
+- 单机 / 本地双人每次 render 后自动保存进行中的 `select` / `playing` / `shop` 状态；
+  联机状态由房间服务器持有，不写浏览器本地存档。
 - 出牌与弃牌在引擎结算后立即写盘，即使在计分动画中刷新也不会丢失本次操作。
 - 菜单可继续存档；返回标题会保留进度；新游戏需要确认覆盖。
 - 失败 / 胜利会清除当前存档，但保留最高纪录。
@@ -40,9 +45,11 @@ http://localhost:4173/?silent=1
 ## 自动化验证
 
 ```bash
-npm test          # 96 tests
+npm test          # 114 tests
 npm run verify    # 同上
 node --check src/ui/main.js
+node --check src/server/rooms.js
+node --check src/net/client.js
 ```
 
 浏览器验收（无头 Chrome / DevTools 协议）覆盖：
@@ -56,6 +63,10 @@ node --check src/ui/main.js
 - 牌面主题切换、自定义牌面保存与刷新持久化。
 - 手牌点数 / 花色排序与补抽后保持排序。
 - `?silent=1` 下出牌和点击音效按钮后 `AudioContext` 创建数仍为 0。
+- 本地双人：菜单选模式、双方名字、8+8 张手牌、轮流出手、默契合击、
+  结算弹窗、共享商店重掷、双人存档继续。
+- 局域网：创建房间、邀请链接加入、在线状态、房主出牌后两端分数一致、
+  刷新后恢复房间。
 - 控制台无错误。
 
 ## 打包
@@ -67,7 +78,7 @@ npm run package
 生成：
 
 ```
-release/jokers-gambit-1.0.0/
+release/jokers-gambit-1.1.0/
 ```
 
 包含游戏源码、静态服务器、启动脚本、README、LICENSE、NOTICE、CHANGELOG、文档和主界面截图。

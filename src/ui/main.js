@@ -1,4 +1,5 @@
 import {
+  COOP_TARGET_SCALE,
   Game,
   MAX_CONSUMABLES,
   MAX_JOKERS,
@@ -31,6 +32,7 @@ import {
   normalizeCustomFaces,
 } from '../data/cardFaces.js';
 import { RUN_KEY, createRunPayload, decodeRunPayload } from '../engine/save.js';
+import { LanClient } from '../net/client.js';
 import { Sound } from './audio.js';
 
 const screenEl = document.getElementById('screen');
@@ -47,7 +49,48 @@ const REDUCED_MOTION = window.matchMedia?.('(prefers-reduced-motion: reduce)').m
 const BEST_KEY = 'jokers-gambit-best';
 const SORT_KEY = 'jokers-gambit-sort';
 const FACE_KEY = 'jokers-gambit-faces';
-const APP_VERSION = '1.0.0';
+const LAN_SESSION_KEY = 'jokers-gambit-lan-session';
+const NAME_KEY = 'jokers-gambit-names';
+const APP_VERSION = '1.1.0';
+
+function loadNames() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(NAME_KEY) || 'null');
+    return {
+      one: String(parsed?.one ?? '玩家 1').slice(0, 16) || '玩家 1',
+      two: String(parsed?.two ?? '玩家 2').slice(0, 16) || '玩家 2',
+    };
+  } catch {
+    return { one: '玩家 1', two: '玩家 2' };
+  }
+}
+
+function saveNames(one, two) {
+  try {
+    localStorage.setItem(NAME_KEY, JSON.stringify({ one, two }));
+  } catch {
+    /* ignore */
+  }
+}
+
+function loadLanSession() {
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem(LAN_SESSION_KEY) || 'null');
+    if (!parsed?.code || !parsed?.token) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveLanSession(session) {
+  try {
+    if (session) sessionStorage.setItem(LAN_SESSION_KEY, JSON.stringify(session));
+    else sessionStorage.removeItem(LAN_SESSION_KEY);
+  } catch {
+    /* ignore */
+  }
+}
 
 function loadSortPref() {
   try {
@@ -94,6 +137,9 @@ function readSavedRun() {
 const sortPref = loadSortPref();
 const faceSettings = loadFaceSettings();
 const initialSavedRun = readSavedRun();
+const initialNames = loadNames();
+const initialLanSession = loadLanSession();
+const initialRoomCode = (queryParams.get('room') || '').toUpperCase();
 
 const RARITY_LABELS = {
   common: '普通',
@@ -110,6 +156,9 @@ const ui = {
   game: new Game({ seed: initialSeed }),
   seed: initialSeed,
   screen: 'menu',
+  mode: 'solo',
+  menuMode: initialRoomCode ? 'lan' : 'solo',
+  names: initialNames,
   selected: new Set(),
   targeting: null,
   sortMode: sortPref.mode,
@@ -122,6 +171,15 @@ const ui = {
   payout: null,
   recorded: false,
   best: loadBest(),
+  room: null,
+  roomCode: initialRoomCode,
+  lanSession: initialLanSession,
+  lanStatus: 'offline',
+  lanStrikeArmed: false,
+  net: null,
+  menuBusy: false,
+  lanError: '',
+  pendingStart: null,
 };
 
 let lastMoney = null;
@@ -195,6 +253,7 @@ function faceForCard(card) {
 }
 
 function saveRun() {
+  if (ui.mode === 'lan' || ui.screen === 'menu') return;
   try {
     const payload = createRunPayload(ui.game, ui.seed);
     if (!payload) {
@@ -218,6 +277,7 @@ function clearRun() {
 }
 
 function syncRunSave() {
+  if (ui.mode === 'lan') return;
   if (ui.screen === 'gameover' || ui.screen === 'victory') {
     clearRun();
     return;
@@ -228,6 +288,7 @@ function syncRunSave() {
 }
 
 function recordBest() {
+  if (ui.mode !== 'solo') return;
   if (ui.recorded) return;
   ui.recorded = true;
   const game = ui.game;
@@ -424,7 +485,7 @@ function previewForSelection() {
   if (!game.round) {
     return { label: '选择 1–5 张牌', meta: '', chips: '0', mult: '0' };
   }
-  const selected = game.round.hand.filter((card) => ui.selected.has(card.id));
+  const selected = game.currentHand.filter((card) => ui.selected.has(card.id));
   if (!selected.length) {
     if (game.lastResult) {
       return {
@@ -477,11 +538,14 @@ function renderMenu() {
   ];
   const saved = ui.savedRun;
   const meta = saved?.meta;
+  const savedCoop = Boolean(saved?.snapshot?.coop);
+  const mode = ui.menuMode;
   const best = ui.best
     ? `最高纪录：底注 ${ui.best.ante} · ${ui.best.rounds} 个盲注`
     : saved
       ? '上次进度已保存，随时可以继续。'
       : '第一次发牌？祝你抽到好牌。';
+  const busy = ui.menuBusy ? 'disabled' : '';
 
   return `
     <section class="menu-screen">
@@ -502,10 +566,10 @@ function renderMenu() {
           <span class="logo-joker">🤡</span>
           <span class="logo-suit">♠</span>
         </div>
-        <p class="logo-kicker">ROGUELIKE POKER</p>
+        <p class="logo-kicker">ROGUELIKE POKER · 1–2 PLAYERS</p>
         <h1 class="game-logo">小丑赌局</h1>
         <p class="logo-en">JOKER'S GAMBIT</p>
-        <p class="tagline">一副扑克，一桌小丑，<br />一场把倍数滚上天的豪赌。</p>
+        <p class="tagline">一副扑克，一桌小丑，<br />两个人把倍数滚上天的豪赌。</p>
       </div>
 
       <div class="menu-actions">
@@ -513,21 +577,70 @@ function renderMenu() {
           saved
             ? `
         <button type="button" class="big-btn primary continue-btn" data-action="continue-run">
-          <span>继续游戏</span>
+          <span>继续游戏${savedCoop ? ' · 双人合作' : ''}</span>
           <small>底注 ${meta?.ante ?? '?'} · ${esc(meta?.blind ?? '进行中')} · $${meta?.money ?? 0}</small>
-        </button>
-        <div class="menu-row">
-          <button type="button" class="big-btn ghost" data-action="start">新游戏</button>
-          <button type="button" class="big-btn ghost" data-action="help">玩法说明</button>
-        </div>`
-            : `
-        <label class="seed-field">
-          <span>牌局种子</span>
-          <input id="seed-input" type="text" value="${esc(ui.seed)}" maxlength="24" spellcheck="false" autocomplete="off" />
-        </label>
-        <button type="button" class="big-btn primary" data-action="start">开始游戏</button>
-        <button type="button" class="big-btn ghost" data-action="help">玩法说明</button>`
+        </button>`
+            : ''
         }
+
+        <div class="menu-modes" role="tablist" aria-label="游戏模式">
+          <button type="button" class="mode-tab ${mode === 'solo' ? 'active' : ''}"
+            data-action="menu-mode" data-mode="solo" role="tab" aria-selected="${mode === 'solo'}">单人</button>
+          <button type="button" class="mode-tab ${mode === 'coop' ? 'active' : ''}"
+            data-action="menu-mode" data-mode="coop" role="tab" aria-selected="${mode === 'coop'}">本地双人</button>
+          <button type="button" class="mode-tab ${mode === 'lan' ? 'active' : ''}"
+            data-action="menu-mode" data-mode="lan" role="tab" aria-selected="${mode === 'lan'}">局域网联机</button>
+        </div>
+
+        <div class="menu-panel">
+          ${
+            mode === 'solo'
+              ? `
+            <label class="seed-field">
+              <span>牌局种子</span>
+              <input id="solo-seed" type="text" value="${esc(ui.seed)}" maxlength="24" spellcheck="false" autocomplete="off" />
+            </label>
+            <button type="button" class="big-btn primary" data-action="start-solo" ${busy}>开始单人挑战</button>
+            <p class="menu-hint">经典单人 Roguelike：4 次出牌、3 次弃牌，独自把一套小丑滚成天文数字。</p>`
+              : mode === 'coop'
+                ? `
+            <div class="name-row">
+              <label class="seed-field"><span>玩家 1</span><input id="coop-name-1" type="text" maxlength="16" value="${esc(ui.names.one)}" /></label>
+              <label class="seed-field"><span>玩家 2</span><input id="coop-name-2" type="text" maxlength="16" value="${esc(ui.names.two)}" /></label>
+            </div>
+            <label class="seed-field">
+              <span>牌局种子</span>
+              <input id="coop-seed" type="text" value="${esc(ui.seed)}" maxlength="24" spellcheck="false" autocomplete="off" />
+            </label>
+            <button type="button" class="big-btn primary" data-action="start-coop" ${busy}>同一块屏幕 · 开始</button>
+            <p class="menu-hint">两人各自 8 张手牌，轮流出手，共享金钱、小丑和商店。目标 ×1.6，出牌 6 次；交替打出不同牌型可攒「默契」，释放 ×2 合击。</p>`
+                : `
+            <label class="seed-field">
+              <span>你的名字</span>
+              <input id="lan-name" type="text" maxlength="16" value="${esc(ui.names.one)}" />
+            </label>
+            <label class="seed-field">
+              <span>牌局种子（房主可改）</span>
+              <input id="lan-seed" type="text" value="${esc(ui.seed)}" maxlength="24" spellcheck="false" autocomplete="off" />
+            </label>
+            <button type="button" class="big-btn primary" data-action="create-room" ${busy}>创建房间</button>
+            <div class="menu-or"><span>或加入朋友的房间</span></div>
+            <div class="join-row">
+              <input id="lan-code" class="room-code-input" type="text" maxlength="8" placeholder="房间码"
+                value="${esc(ui.roomCode)}" spellcheck="false" autocomplete="off" />
+              <button type="button" class="big-btn ghost" data-action="join-room" ${busy}>加入</button>
+            </div>
+            ${ui.lanError ? `<p class="lan-error">${esc(ui.lanError)}</p>` : ''}
+            ${
+              ui.lanSession
+                ? `<button type="button" class="small-btn resume-room" data-action="resume-room">恢复上次房间 ${esc(ui.lanSession.code)}</button>`
+                : ''
+            }
+            <p class="menu-hint">同一 Wi-Fi 下即可联机。房主点「创建房间」后，把房间码或链接发给朋友；两人的手牌、商店和分数实时同步。</p>`
+          }
+        </div>
+
+        <button type="button" class="text-btn menu-help-link" data-action="help">玩法说明 · 双人规则</button>
       </div>
 
       <p class="menu-best">${esc(best)}</p>
@@ -572,18 +685,153 @@ function ownedStripHTML() {
     </div>`;
 }
 
+function lanShareAddress() {
+  const host = window.location.hostname;
+  const isLocal = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(host);
+  return isLocal && ui.net?.lanUrls?.length ? ui.net.lanUrls[0] : '';
+}
+
+function lanBannerHTML() {
+  if (ui.mode !== 'lan' || !ui.room) return '';
+  const online = ui.room.online ?? [false, false];
+  const names = ui.room.names ?? ['玩家 1', '玩家 2'];
+  const share = lanShareAddress();
+  const secondStatus = online[1] ? '在线' : ui.room.joined ? '离线' : '等待加入';
+  return `
+    <div class="lan-banner">
+      <span class="lan-live ${ui.lanStatus === 'online' ? 'on' : ''}">● ${ui.lanStatus === 'online' ? '联机中' : '连接中'}</span>
+      <b>房间 ${esc(ui.room.code)}</b>
+      <span class="lan-presence">${esc(names[0])} ${online[0] ? '在线' : '离线'} · ${esc(names[1])} ${secondStatus}</span>
+      ${share ? `<span class="lan-share">朋友请开 ${esc(share)}</span>` : ''}
+      <button type="button" class="text-btn" data-action="copy-invite">复制邀请链接</button>
+      <button type="button" class="text-btn" data-action="leave-lan">离开房间</button>
+    </div>`;
+}
+
+function playerCardHTML(player, index, active) {
+  const badge = index === 0 ? '🃏' : '🎭';
+  return `
+    <div class="coop-player ${active ? 'active' : ''}">
+      <span class="coop-avatar">${badge}</span>
+      <div class="coop-player-copy">
+        <b>${esc(player.name)}</b>
+        <small>贡献 ${fmt(player.score)} 分 · 出手 ${player.hands}</small>
+      </div>
+      ${active ? '<em class="coop-turn">行动中</em>' : ''}
+    </div>`;
+}
+
+function coopRosterHTML() {
+  if (!ui.game.coop) return '';
+  const players = ui.game.players;
+  const online = ui.room?.online ?? [true, true];
+  return `
+    <div class="coop-roster">
+      ${players.map((player, index) => `${playerCardHTML(player, index, index === ui.game.turn)}
+        ${ui.mode === 'lan' ? `<span class="coop-connection ${online[index] ? 'on' : ''}">${online[index] ? '在线' : '离线'}</span>` : ''}`).join('')}
+      <div class="coop-rule">
+        <span>共享金钱与小丑</span>
+        <span>6 次出牌</span>
+        <span>每人 2 次弃牌</span>
+        <span>默契合击 ×2</span>
+      </div>
+    </div>`;
+}
+
+function coopStripHTML() {
+  const game = ui.game;
+  if (!game.coop || !game.players) return '';
+  const armed = ui.mode === 'lan' ? ui.lanStrikeArmed : game.strikeArmed;
+  const active = game.turn;
+  const pips = Array.from({ length: 3 }, (_, index) =>
+    `<i class="${index < game.sync ? 'filled' : ''}"></i>`,
+  ).join('');
+  const isMyTurn = ui.mode !== 'lan' || ui.net?.playerIndex === active;
+  const canStrike = game.canTeamStrike() && game.phase === 'playing' && !ui.animating && isMyTurn;
+  return `
+    <div class="coop-strip panel">
+      <div class="coop-strip-players">
+        ${game.players
+          .map(
+            (player, index) => `
+          <div class="coop-mini ${index === active ? 'active' : ''}">
+            <span>${index === 0 ? '🃏' : '🎭'}</span>
+            <div><b>${esc(player.name)}</b><small>${fmt(player.score)} 分</small></div>
+          </div>`,
+          )
+          .join('')}
+      </div>
+      <div class="sync-box">
+        <span class="sync-label">默契</span>
+        <span class="sync-pips">${pips}</span>
+        <button type="button" class="strike-btn ${armed ? 'armed' : ''}"
+          data-action="arm-strike" ${canStrike ? '' : 'disabled'} ${isMyTurn ? '' : 'title="轮到你时才能合击"'}>
+          ${armed ? '合击已就绪' : '默契合击 ×2'}
+        </button>
+      </div>
+      <div class="coop-turn-label ${isMyTurn ? 'mine' : ''}">
+        ${isMyTurn ? (ui.mode === 'lan' ? '轮到你出手' : `轮到 ${esc(game.players[active].name)}`) : `等待 ${esc(game.players[active].name)}`}
+      </div>
+    </div>`;
+}
+
+function partnerHandHTML() {
+  const game = ui.game;
+  if (!game.coop || !game.round || !game.players) return '';
+  const partner = game.players[game.turn === 0 ? 1 : 0];
+  if (!partner) return '';
+  const isMe = ui.mode === 'lan' && ui.net?.playerIndex === partner.index;
+  return `
+    <div class="panel partner-panel">
+      <div class="zone-head"><span>${isMe ? '你的手牌 · 等待中' : `${esc(partner.name)} 的手牌`}</span><span>${partner.hand.length} 张 · 弃牌 ${partner.discardsLeft}</span></div>
+      <div class="partner-mini-hand">
+        ${partner.hand.length ? sortByRank(partner.hand).map((card) => miniCardHTML(card)).join('') : '<span class="empty-note">手牌已空</span>'}
+      </div>
+      <p class="panel-hint">${isMe ? '轮到你时，这副手牌会移到中央供你出牌。' : '搭档的牌对你可见，但不能替他出牌。'}</p>
+    </div>`;
+}
+
+function coopEndStatsHTML() {
+  const game = ui.game;
+  if (!game.coop || !game.players) return '';
+  const sorted = [...game.players].sort((a, b) => b.score - a.score);
+  const mvp = sorted[0]?.score === sorted[1]?.score ? '平手' : sorted[0]?.name;
+  return `
+    <div class="coop-end">
+      ${game.players
+        .map(
+          (player, index) => `
+        <div class="coop-end-row ${index === 0 ? 'one' : 'two'}">
+          <span>${index === 0 ? '🃏' : '🎭'} ${esc(player.name)}</span>
+          <b>${fmt(player.score)} 分</b>
+          <small>出手 ${player.hands} · 最佳 ${fmt(player.bestHand)}</small>
+        </div>`,
+        )
+        .join('')}
+      <p class="coop-mvp">本局 MVP：<b>${esc(mvp)}</b></p>
+    </div>`;
+}
+
 function renderSelect() {
   const game = ui.game;
   const info = game.getBlindInfo();
   const boss = info.boss;
+  const otherIndex = ui.mode === 'lan' && ui.net?.playerIndex === 1 ? 0 : 1;
+  const waitingForGuest =
+    ui.mode === 'lan' &&
+    Boolean(ui.room) &&
+    (!ui.room.joined || !ui.room.online?.[otherIndex]);
   return `
     <section class="select-screen">
+      ${lanBannerHTML()}
       ${anteRailHTML()}
       <div class="select-heading">
-        <p class="eyebrow">底注 ${game.ante} · ${info.blindName}</p>
+        <p class="eyebrow">底注 ${game.ante} · ${info.blindName}${game.coop ? ' · 双人合作' : ''}</p>
         <h1>${esc(info.name)}</h1>
-        <p class="select-desc">${boss ? esc(boss.desc) : '达到目标分数即可通过本关。打出牌型、赚取金钱、准备下一家商店。'}</p>
+        <p class="select-desc">${boss ? esc(boss.desc) : game.coop ? '共享目标分数。两人轮流出手，交替打出不同牌型来积攒默契值。' : '达到目标分数即可通过本关。打出牌型、赚取金钱、准备下一家商店。'}</p>
       </div>
+
+      ${game.coop ? coopRosterHTML() : ''}
 
       <div class="blind-showcase ${boss ? 'is-boss' : ''}">
         <div class="blind-emblem">${info.icon}</div>
@@ -593,9 +841,9 @@ function renderSelect() {
           <span class="blind-reward">通关奖励 $${info.reward}</span>
         </div>
         <div class="blind-showcase-aside">
-          <div><span>手牌</span><b>${game.getHandSize()} 张</b></div>
-          <div><span>出牌</span><b>${boss?.hands ?? 4} 次</b></div>
-          <div><span>弃牌</span><b>${boss?.discards ?? 3} 次</b></div>
+          <div><span>手牌</span><b>${game.getHandSize()} 张${game.coop ? '/人' : ''}</b></div>
+          <div><span>出牌</span><b>${game.coop ? (boss?.hands ? Math.max(2, boss.hands + 1) : 6) : boss?.hands ?? 4} 次</b></div>
+          <div><span>弃牌</span><b>${game.coop ? boss?.discards ?? 2 : boss?.discards ?? 3} 次${game.coop ? '/人' : ''}</b></div>
         </div>
       </div>
 
@@ -622,7 +870,9 @@ function renderSelect() {
       </div>
 
       <div class="select-actions">
-        <button type="button" class="big-btn primary" data-action="begin-blind">开始盲注</button>
+        <button type="button" class="big-btn primary" data-action="begin-blind" ${waitingForGuest ? 'disabled' : ''}>
+          ${waitingForGuest ? (ui.room?.joined ? (ui.net?.playerIndex === 0 ? '等待队友重新连接…' : '等待房主连接…') : '等待队友加入…') : '开始盲注'}
+        </button>
         <button type="button" class="big-btn ghost" data-action="open-deck">查看牌组与牌型</button>
       </div>
     </section>`;
@@ -632,8 +882,9 @@ function renderTable() {
   const game = ui.game;
   const round = game.round;
   if (!round) return renderSelect();
-  if (round.hand.length > 1) {
-    round.hand = ui.sortMode === 'rank' ? sortByRank(round.hand) : sortBySuit(round.hand);
+  if (game.currentHand.length > 1) {
+    game.currentHand =
+      ui.sortMode === 'rank' ? sortByRank(game.currentHand) : sortBySuit(game.currentHand);
   }
   const boss = round.bossId ? BOSSES[round.bossId] : null;
   const blindIndex = round.blindKind === 'small' ? 0 : round.blindKind === 'big' ? 1 : 2;
@@ -642,10 +893,12 @@ function renderTable() {
   const preview = previewForSelection();
   const counts = game.getDeckCounts();
   const deckWidth = Math.min(100, (counts.draw / Math.max(1, counts.draw + counts.hand + counts.discard)) * 100);
-  const hand = round.hand;
+  const hand = game.currentHand;
+  const discardsLeft = game.currentDiscards;
+  const myTurn = ui.mode !== 'lan' || ui.net?.playerIndex === game.turn;
 
   return `
-    <section class="table-screen">
+    <section class="table-screen ${game.coop ? 'coop-table' : ''}">
       <aside class="blind-panel panel">
         <div class="blind-top">
           <div class="blind-emblem ${boss ? 'boss' : ''}">${blindIcon}</div>
@@ -660,7 +913,7 @@ function renderTable() {
         ${boss ? `<div class="boss-note"><span class="eyebrow">头目效果</span><p>${esc(boss.desc)}</p></div>` : ''}
         <div class="counter-pair">
           <div class="counter"><span>出牌</span><b>${round.handsLeft}</b></div>
-          <div class="counter"><span>弃牌</span><b>${round.discardsLeft}</b></div>
+          <div class="counter"><span>${game.coop ? '我的弃牌' : '弃牌'}</span><b>${discardsLeft}</b></div>
         </div>
         <div class="blind-foot">
           <span>奖励 $${round.reward}</span>
@@ -669,10 +922,13 @@ function renderTable() {
       </aside>
 
       <section class="center-column">
+        ${lanBannerHTML()}
         <div class="joker-zone">
           <div class="zone-head"><span>小丑</span><span>${game.jokers.length} / ${MAX_JOKERS}</span></div>
           <div class="joker-row">${jokerSlotsHTML()}</div>
         </div>
+
+        ${game.coop ? coopStripHTML() : ''}
 
         <div class="score-panel panel">
           <div class="score-panel-top">
@@ -707,6 +963,7 @@ function renderTable() {
       </section>
 
       <aside class="side-panel">
+        ${game.coop ? partnerHandHTML() : ''}
         <div class="panel consumable-panel">
           <div class="zone-head"><span>消耗品</span><span>${game.consumables.length} / ${MAX_CONSUMABLES}</span></div>
           <div class="consumable-row">${consumableSlotsHTML()}</div>
@@ -727,13 +984,13 @@ function renderTable() {
       </aside>
 
       <div class="action-bar">
-        <button type="button" class="action-btn discard" data-action="discard">
-          <span class="action-main">弃牌 <b>${round.discardsLeft}</b></span>
-          <small>Backspace</small>
+        <button type="button" class="action-btn discard" data-action="discard" ${myTurn ? '' : 'disabled'}>
+          <span class="action-main">弃牌 <b>${discardsLeft}</b></span>
+          <small>${myTurn ? 'Backspace' : '等待队友'}</small>
         </button>
-        <button type="button" class="action-btn play" data-action="play">
+        <button type="button" class="action-btn play" data-action="play" ${myTurn ? '' : 'disabled'}>
           <span class="action-main">出牌 <b>${round.handsLeft}</b></span>
-          <small>Enter</small>
+          <small>${myTurn ? 'Enter' : '等待队友'}</small>
         </button>
       </div>
     </section>`;
@@ -768,7 +1025,11 @@ function nextBlindPreview() {
     index = 0;
   }
   const boss = index === 2 ? BOSSES[game.anteBossId] : null;
-  const target = Math.round(getBlindTarget(ante, index) * (boss?.targetMultiplier ?? 1));
+  const target = Math.round(
+    getBlindTarget(ante, index) *
+      (boss?.targetMultiplier ?? 1) *
+      (game.coop ? COOP_TARGET_SCALE : 1),
+  );
   return {
     ante,
     index,
@@ -814,6 +1075,7 @@ function renderShop() {
 
   return `
     <section class="shop-screen">
+      ${lanBannerHTML()}
       <div class="shop-heading">
         <div>
           <p class="eyebrow">底注 ${game.ante} · 休整</p>
@@ -830,7 +1092,9 @@ function renderShop() {
           </div>
           <div class="shop-controls">
             <button type="button" class="big-btn ghost" data-action="reroll-shop">重掷 · $${game.getRerollCost()}</button>
-            <button type="button" class="big-btn primary" data-action="next-blind">前往 ${esc(next.name)} →</button>
+            <button type="button" class="big-btn primary" data-action="next-blind" ${isLanHost() ? '' : 'disabled'}>
+              ${isLanHost() ? `前往 ${esc(next.name)} →` : '等待房主前往下一关'}
+            </button>
           </div>
         </div>
 
@@ -900,10 +1164,13 @@ function renderGameOver() {
       <div class="end-icon">💀</div>
       <p class="eyebrow">RUN OVER</p>
       <h1>赌局结束</h1>
-      <p class="end-sub">你在 <b>底注 ${game.ante}</b> 的 <b>${esc(info.name)}</b> 倒下了。<br />目标 ${fmt(info.target)}，你打出了 ${fmt(game.round?.roundScore ?? 0)}。</p>
+      <p class="end-sub">${game.coop ? '你们的队伍' : '你'}在 <b>底注 ${game.ante}</b> 的 <b>${esc(info.name)}</b> 倒下了。<br />目标 ${fmt(info.target)}，${game.coop ? '合计' : '你'}打出了 ${fmt(game.round?.roundScore ?? 0)}。</p>
       ${endStatsHTML()}
+      ${coopEndStatsHTML()}
       <div class="end-actions">
-        <button type="button" class="big-btn primary" data-action="restart-run">再来一局</button>
+        <button type="button" class="big-btn primary" data-action="restart-run" ${isLanHost() ? '' : 'disabled'}>
+          ${isLanHost() ? '再来一局' : '等待房主重开'}
+        </button>
         <button type="button" class="big-btn ghost" data-action="to-menu">返回标题</button>
       </div>
       <p class="menu-best">${ui.best ? `最高纪录：底注 ${ui.best.ante} · ${ui.best.rounds} 个盲注` : ''}</p>
@@ -927,13 +1194,18 @@ function renderVictory() {
       </div>
       <div class="end-icon trophy">🏆</div>
       <p class="eyebrow">ANTE 8 CLEARED</p>
-      <h1>你赢了</h1>
-      <p class="end-sub">你击败了底注 8 的最终头目，<br />整张赌桌都属于你。</p>
+      <h1>${game.coop ? '你们赢了' : '你赢了'}</h1>
+      <p class="end-sub">${game.coop ? '你们联手' : '你'}击败了底注 8 的最终头目，<br />整张赌桌都属于${game.coop ? '你们' : '你'}。</p>
       ${game.lastPayout ? `<div class="victory-payout"><span>最终结算</span><b>+$${game.lastPayout.total}</b></div>` : ''}
       ${endStatsHTML()}
+      ${coopEndStatsHTML()}
       <div class="end-actions">
-        <button type="button" class="big-btn primary" data-action="endless">继续无尽模式</button>
-        <button type="button" class="big-btn ghost" data-action="restart-run">再来一局</button>
+        <button type="button" class="big-btn primary" data-action="endless" ${isLanHost() ? '' : 'disabled'}>
+          ${isLanHost() ? '继续无尽模式' : '等待房主继续'}
+        </button>
+        <button type="button" class="big-btn ghost" data-action="restart-run" ${isLanHost() ? '' : 'disabled'}>
+          ${isLanHost() ? '再来一局' : '等待房主重开'}
+        </button>
         <button type="button" class="text-btn" data-action="to-menu">返回标题</button>
       </div>
     </section>`;
@@ -959,6 +1231,9 @@ function handLevelsRowsHTML() {
 }
 
 function miniCardHTML(card) {
+  if (card.faceDown) {
+    return '<span class="mini-card back" title="背面朝上的牌"><b>?</b><i>🂠</i></span>';
+  }
   const suit = SUIT_INFO[card.suit];
   const enhancement = card.enhancement ? ENHANCEMENTS[card.enhancement] : null;
   const face = isStone(card) ? null : faceForCard(card);
@@ -981,6 +1256,12 @@ function renderHelpModal() {
       <section>
         <h3>目标</h3>
         <p>在 8 个底注中击败「小盲注 → 大盲注 → 头目关」。每个盲注都有一个目标分数，用有限的手牌打出足够分数即可过关。击败底注 8 的头目即获胜，也可以继续无尽模式。</p>
+      </section>
+      <section class="help-coop">
+        <h3>双人合作 · 本地 / 局域网</h3>
+        <p>两人共享金钱、小丑、消耗品和商店，但<b>各有 8 张手牌</b>，轮流打出。每轮共有 <b>6 次出牌</b>，每人 <b>2 次弃牌</b>，目标分数为单人的 <b>1.6 倍</b>。</p>
+        <p>一位玩家打出一手后，轮到另一位。若两人连续打出的<b>牌型不同</b>，会获得更多「默契」；默契攒满 3 点后，当前玩家可以释放<b>默契合击</b>，让这一手最终倍数 <b>×2</b>。合击是共享资源，留给葫芦、同花顺这样的爆发手更划算。</p>
+        <p><b>本地双人：</b>同一块屏幕、同一套键鼠，轮流出手；搭档的手牌在右侧可见。<b>局域网联机：</b>房主在菜单里创建房间，朋友在同一 Wi-Fi 下输入房间码或打开邀请链接加入；服务器是权威状态，两边实时同步，掉线后可从菜单恢复房间。</p>
       </section>
       <section>
         <h3>回合</h3>
@@ -1146,14 +1427,21 @@ function renderPayoutModal(payout) {
 }
 
 function renderConfirmModal() {
+  const lan = ui.mode === 'lan';
   return `
     <div class="payout-card confirm-card">
-      <p class="eyebrow">SAVE &amp; LEAVE</p>
-      <h2>返回标题？</h2>
-      <p class="payout-sub">当前进度会自动保存，可随时从标题界面继续。</p>
+      <p class="eyebrow">${lan ? 'LEAVE ROOM' : 'SAVE &amp; LEAVE'}</p>
+      <h2>${lan ? '离开联机房间？' : '返回标题？'}</h2>
+      <p class="payout-sub">${
+        lan
+          ? '联机进度保存在房间服务器上。离开后房间码仍有效，但你需要重新加入才能继续。'
+          : '当前进度会自动保存，可随时从标题界面继续。'
+      }</p>
       <div class="end-actions">
         <button type="button" class="big-btn ghost" data-action="close-modal">继续游戏</button>
-        <button type="button" class="big-btn primary" data-action="confirm-title">保存并返回</button>
+        <button type="button" class="big-btn primary" data-action="confirm-title">${
+          lan ? '离开房间' : '保存并返回'
+        }</button>
       </div>
     </div>`;
 }
@@ -1216,11 +1504,12 @@ function openModal(type, data = null) {
 
 function closeModal() {
   if (!ui.modal) return;
+  ui.pendingStart = null;
   if (ui.modal.type === 'payout') {
     ui.modal = null;
     ui.modalData = null;
     ui.payout = null;
-    ui.screen = ui.game.phase === 'shop' ? 'shop' : 'table';
+    ui.screen = screenForPhase(ui.game.phase) === 'menu' ? 'table' : screenForPhase(ui.game.phase);
     sound.shop();
     updateTopbar();
     render();
@@ -1240,7 +1529,23 @@ function updateTopbar(animateMoney = false) {
   const anteEl = document.getElementById('ante-display');
   const blindEl = document.getElementById('blind-display');
   const moneyEl = document.getElementById('money-display');
+  const modeEl = document.getElementById('mode-badge');
   if (!anteEl || !blindEl || !moneyEl) return;
+
+  if (modeEl) {
+    if (ui.mode === 'lan' && ui.room) {
+      modeEl.hidden = false;
+      modeEl.textContent = `联机 ${ui.room.code}`;
+      modeEl.classList.toggle('offline', ui.lanStatus !== 'online');
+    } else if (ui.mode === 'coop') {
+      modeEl.hidden = false;
+      modeEl.textContent = '本地双人';
+      modeEl.classList.remove('offline');
+    } else {
+      modeEl.hidden = true;
+      modeEl.textContent = '';
+    }
+  }
 
   if (ui.screen === 'menu') {
     anteEl.textContent = '—';
@@ -1299,17 +1604,18 @@ function refreshHUD() {
   const game = ui.game;
   const playBtn = screenEl.querySelector('[data-action="play"]');
   const discardBtn = screenEl.querySelector('[data-action="discard"]');
-  const canAct = game.phase === 'playing' && !ui.animating && !ui.targeting;
+  const myTurn = ui.mode !== 'lan' || ui.net?.playerIndex === game.turn;
+  const canAct = game.phase === 'playing' && !ui.animating && !ui.targeting && myTurn;
   if (playBtn) {
     playBtn.disabled = !canAct || ui.selected.size === 0 || game.round.handsLeft <= 0;
   }
   if (discardBtn) {
-    discardBtn.disabled = !canAct || ui.selected.size === 0 || game.round.discardsLeft <= 0;
+    discardBtn.disabled = !canAct || ui.selected.size === 0 || game.currentDiscards <= 0;
   }
   const clearBtn = screenEl.querySelector('[data-action="clear-selection"]');
   if (clearBtn) clearBtn.disabled = ui.selected.size === 0;
   const recommendBtn = screenEl.querySelector('[data-action="recommend-hand"]');
-  if (recommendBtn) recommendBtn.disabled = Boolean(ui.targeting);
+  if (recommendBtn) recommendBtn.disabled = Boolean(ui.targeting) || !myTurn;
 }
 
 function refreshSelection() {
@@ -1453,9 +1759,16 @@ async function animateScoring(result) {
 /*                               actions                               */
 /* ------------------------------------------------------------------ */
 
-function startNewRun(seed, { skipMenu = false } = {}) {
+function startNewRun(seed, { skipMenu = false, coop = false, names = null } = {}) {
   clearRun();
-  ui.game = new Game({ seed });
+  ui.mode = coop ? 'coop' : 'solo';
+  ui.room = null;
+  ui.lanStrikeArmed = false;
+  ui.game = new Game({
+    seed,
+    coop,
+    playerNames: names ? [names.one, names.two] : [],
+  });
   ui.seed = seed;
   ui.selected.clear();
   ui.targeting = null;
@@ -1479,13 +1792,16 @@ function startNewRun(seed, { skipMenu = false } = {}) {
 }
 
 function handleStart(seedOverride = null) {
-  const input = document.getElementById('seed-input');
+  const input = document.getElementById('solo-seed') || document.getElementById('seed-input');
   const seed = seedOverride
     ? seedOverride
     : input
       ? (input.value || '').trim() || ui.seed || randomSeed()
       : randomSeed();
+  closeLanClient();
   clearRun();
+  ui.mode = 'solo';
+  ui.room = null;
   ui.game = new Game({ seed });
   ui.seed = seed;
   ui.selected.clear();
@@ -1507,6 +1823,7 @@ function handleStart(seedOverride = null) {
 }
 
 function requestStart() {
+  ui.pendingStart = null;
   if (ui.savedRun) {
     openModal('confirm-new-run');
     return;
@@ -1522,6 +1839,14 @@ function continueRun() {
   try {
     const decoded = decodeRunPayload(ui.savedRun);
     const game = decoded.game;
+    closeLanClient();
+    ui.mode = game.coop ? 'coop' : 'solo';
+    ui.room = null;
+    ui.lanStrikeArmed = false;
+    if (game.coop && game.players) {
+      ui.names = { one: game.players[0].name, two: game.players[1].name };
+      saveNames(ui.names.one, ui.names.two);
+    }
     ui.game = game;
     ui.savedRun = decoded.payload;
     ui.seed = decoded.payload.meta?.seed ?? game.seedInput;
@@ -1553,6 +1878,399 @@ function continueRun() {
   }
 }
 
+function screenForPhase(phase) {
+  if (phase === 'shop') return 'shop';
+  if (phase === 'select') return 'select';
+  if (phase === 'gameover') return 'gameover';
+  if (phase === 'victory') return 'victory';
+  if (phase === 'playing') return 'table';
+  return 'menu';
+}
+
+function startCoopFromMenu() {
+  const one = (document.getElementById('coop-name-1')?.value || '').trim() || '玩家 1';
+  const two = (document.getElementById('coop-name-2')?.value || '').trim() || '玩家 2';
+  const seed =
+    (document.getElementById('coop-seed')?.value || '').trim() || ui.seed || randomSeed();
+  ui.names = { one: one.slice(0, 16), two: two.slice(0, 16) };
+  saveNames(ui.names.one, ui.names.two);
+  ui.lanError = '';
+  if (ui.savedRun) {
+    ui.pendingStart = { mode: 'coop', seed, names: { ...ui.names } };
+    openModal('confirm-new-run');
+    return;
+  }
+  startNewRun(seed, { skipMenu: true, coop: true, names: ui.names });
+  sound.click();
+  toast('双人合作：轮流出手，攒满默契后释放 ×2 合击', 'good');
+}
+
+function closeLanClient() {
+  if (ui.net) ui.net.close();
+  ui.net = null;
+  ui.lanStatus = 'offline';
+  ui.lanPending = false;
+}
+
+function wireLanClient(net) {
+  net.onState = (state) => {
+    ui.lanStatus = 'online';
+    applyLanState(state, { renderNow: !ui.animating });
+  };
+  net.onAction = (event) => {
+    ui.lanActionChain = (ui.lanActionChain ?? Promise.resolve())
+      .then(() => handleLanAction(event))
+      .catch((error) => {
+        console.error(error);
+        ui.lanPending = false;
+        ui.animating = false;
+      });
+  };
+  net.onStatus = (status) => {
+    ui.lanStatus = status;
+    updateTopbar();
+    if (!ui.animating && ui.screen !== 'menu') render();
+  };
+}
+
+function rememberLanSession(net, name) {
+  ui.lanSession = {
+    code: net.code,
+    token: net.token,
+    playerIndex: net.playerIndex,
+    name,
+  };
+  saveLanSession(ui.lanSession);
+}
+
+function updateRoomUrl(code) {
+  try {
+    const url = new URL(window.location.href);
+    if (code) url.searchParams.set('room', code);
+    else url.searchParams.delete('room');
+    window.history.replaceState(null, '', url);
+  } catch {
+    /* ignore */
+  }
+}
+
+async function createLanRoom() {
+  if (ui.menuBusy) return;
+  const name = (document.getElementById('lan-name')?.value || '').trim() || '玩家 1';
+  const seed =
+    (document.getElementById('lan-seed')?.value || '').trim() || ui.seed || randomSeed();
+  ui.menuBusy = true;
+  ui.lanError = '';
+  render();
+  try {
+    const net = new LanClient();
+    const result = await net.create(name.slice(0, 16), seed);
+    if (!result.ok) {
+      ui.lanError = result.reason;
+      return;
+    }
+    closeLanClient();
+    ui.net = net;
+    ui.mode = 'lan';
+    ui.room = null;
+    ui.roomCode = net.code;
+    ui.lanStatus = 'connecting';
+    ui.names.one = name.slice(0, 16);
+    saveNames(ui.names.one, ui.names.two);
+    rememberLanSession(net, name);
+    updateRoomUrl(net.code);
+    wireLanClient(net);
+    applyLanState(result.state, { renderNow: true, screen: 'select' });
+    net.connect();
+    sound.ensure();
+    sound.click();
+    toast(`房间已创建：${net.code} · 把房间码或邀请链接发给朋友`, 'good');
+  } catch (error) {
+    console.error(error);
+    ui.lanError = '连接服务器失败，请确认 npm start 仍在运行';
+  } finally {
+    ui.menuBusy = false;
+    if (ui.screen === 'menu') render();
+  }
+}
+
+async function joinLanRoom() {
+  if (ui.menuBusy) return;
+  const name = (document.getElementById('lan-name')?.value || '').trim() || '玩家 2';
+  const code = (document.getElementById('lan-code')?.value || '').trim().toUpperCase();
+  ui.menuBusy = true;
+  ui.lanError = '';
+  render();
+  try {
+    const net = new LanClient();
+    const result = await net.join(code, name.slice(0, 16));
+    if (!result.ok) {
+      ui.lanError = result.reason;
+      return;
+    }
+    closeLanClient();
+    ui.net = net;
+    ui.mode = 'lan';
+    ui.room = null;
+    ui.roomCode = net.code;
+    ui.lanStatus = 'connecting';
+    ui.names.two = name.slice(0, 16);
+    saveNames(ui.names.one, ui.names.two);
+    rememberLanSession(net, name);
+    updateRoomUrl(net.code);
+    wireLanClient(net);
+    applyLanState(result.state, {
+      renderNow: true,
+      screen: screenForPhase(result.state.snapshot.phase),
+    });
+    net.connect();
+    sound.ensure();
+    sound.click();
+    toast(`已加入房间 ${net.code}`, 'good');
+  } catch (error) {
+    console.error(error);
+    ui.lanError = '连接服务器失败，请确认房主已启动 npm start';
+  } finally {
+    ui.menuBusy = false;
+    if (ui.screen === 'menu') render();
+  }
+}
+
+async function resumeLanRoom() {
+  if (ui.menuBusy || !ui.lanSession) return;
+  ui.menuBusy = true;
+  ui.lanError = '';
+  render();
+  try {
+    const net = new LanClient();
+    const result = await net.resume(ui.lanSession.code, ui.lanSession.token);
+    if (!result.ok) {
+      ui.lanSession = null;
+      saveLanSession(null);
+      ui.lanError = result.reason;
+      return;
+    }
+    closeLanClient();
+    ui.net = net;
+    ui.mode = 'lan';
+    ui.room = null;
+    ui.roomCode = net.code;
+    ui.lanStatus = 'connecting';
+    wireLanClient(net);
+    applyLanState(result.state, {
+      renderNow: true,
+      screen: screenForPhase(result.state.snapshot.phase),
+    });
+    net.connect();
+    toast(`已回到房间 ${net.code}`, 'good');
+  } catch (error) {
+    console.error(error);
+    ui.lanError = '无法恢复房间，服务器可能已重启';
+  } finally {
+    ui.menuBusy = false;
+    if (ui.screen === 'menu') render();
+  }
+}
+
+function leaveLanRoom() {
+  closeLanClient();
+  ui.room = null;
+  ui.mode = 'solo';
+  ui.lanStrikeArmed = false;
+  ui.lanPending = false;
+  ui.lanActionChain = Promise.resolve();
+  ui.screen = 'menu';
+  ui.menuMode = 'lan';
+  ui.selected.clear();
+  ui.targeting = null;
+  ui.animating = false;
+  ui.modal = null;
+  ui.modalData = null;
+  ui.payout = null;
+  ui.pendingStart = null;
+  ui.game = new Game({ seed: randomSeed() });
+  scoreLayer.innerHTML = '';
+  modalLayer.classList.remove('open');
+  modalLayer.innerHTML = '';
+  updateRoomUrl('');
+  updateTopbar();
+  render();
+  toast('已离开房间；房间码仍保留，可从联机页恢复', 'info');
+}
+
+function shareBaseUrl() {
+  return lanShareAddress() || `${window.location.origin}${window.location.pathname}`;
+}
+
+async function copyInviteLink() {
+  if (!ui.room?.code) return;
+  const url = new URL(shareBaseUrl());
+  url.searchParams.set('room', ui.room.code);
+  const link = url.toString();
+  try {
+    await navigator.clipboard.writeText(link);
+    toast('邀请链接已复制，发给朋友即可', 'good');
+  } catch {
+    window.prompt('复制这个邀请链接：', link);
+  }
+}
+
+function toggleTeamStrike() {
+  const game = ui.game;
+  if (!game.coop) return;
+  if (!lanMyTurn()) {
+    toast(`轮到你时才能释放合击`, 'warn');
+    return;
+  }
+  if (ui.mode === 'lan') {
+    if (!game.canTeamStrike()) {
+      toast('默契值还没攒满（需要 3 点）', 'warn');
+      sound.error();
+      return;
+    }
+    ui.lanStrikeArmed = !ui.lanStrikeArmed;
+    sound.select();
+    render();
+    return;
+  }
+  const result = game.armTeamStrike();
+  if (!result.ok) {
+    toast(result.reason, 'warn');
+    sound.error();
+    return;
+  }
+  sound.select();
+  render();
+  toast(result.armed ? '合击就绪：下一手得分 ×2' : '已取消合击', result.armed ? 'good' : 'info');
+}
+
+function applyLanState(state, { renderNow = true, screen = null } = {}) {
+  if (!state?.snapshot) return;
+  if (ui.room && Number(state.version) < Number(ui.room.version)) return;
+  const sameVersion = ui.room && Number(state.version) === Number(ui.room.version);
+  ui.room = {
+    code: state.code,
+    version: state.version,
+    names: state.names,
+    online: state.online,
+    joined: Boolean(state.joined),
+    seed: state.seed,
+  };
+  if (ui.net) ui.net.state = state;
+  ui.roomCode = state.code;
+
+  if (sameVersion && ui.game?.coop && ui.game.snapshot && !screen) {
+    updateTopbar();
+    if (renderNow && !ui.animating) render();
+    return;
+  }
+
+  const previousTurn = ui.game?.turn;
+  const previousSelected = ui.selected;
+  const game = Game.fromSnapshot(state.snapshot);
+  ui.game = game;
+  ui.seed = state.seed ?? game.seedInput;
+  ui.lanPending = false;
+  ui.screen = screen ?? screenForPhase(game.phase);
+  if (ui.modal?.type === 'payout' && game.phase !== 'shop') {
+    ui.modal = null;
+    ui.modalData = null;
+    ui.payout = null;
+  }
+
+  const handIds = new Set(game.round ? game.currentHand.map((card) => card.id) : []);
+  ui.selected = new Set([...previousSelected].filter((id) => handIds.has(id)));
+  if (game.phase !== 'playing' || previousTurn !== game.turn) {
+    ui.targeting = null;
+    if (game.phase !== 'playing') ui.selected.clear();
+  }
+  if (!game.canTeamStrike()) ui.lanStrikeArmed = false;
+
+  updateTopbar();
+  if (renderNow && !ui.animating) render();
+}
+
+async function handleLanAction(event) {
+  if (!event?.state) return;
+  if (ui.mode !== 'lan' || !ui.net) return;
+  if (event.state.code !== ui.net.code) return;
+  ui.lanPending = false;
+  const mine = ui.net?.playerIndex === event.actor;
+
+  if (event.action === 'play' && event.result) {
+    ui.lanStrikeArmed = false;
+    const ids = (event.result.playedCards ?? []).map((card) => card.id);
+    sound.play();
+    for (const id of ids) {
+      screenEl.querySelector(`[data-id="${id}"]`)?.classList.add('is-scoring');
+    }
+    ui.animating = true;
+    refreshHUD();
+    try {
+      await animateScoring(event.result);
+    } catch (error) {
+      console.error(error);
+      scoreLayer.innerHTML = '';
+    }
+    ui.animating = false;
+    ui.selected.clear();
+    ui.targeting = null;
+    if (ui.mode !== 'lan' || !ui.net) return;
+    applyLanState(event.state, { renderNow: false });
+    const game = ui.game;
+    if (event.outcome?.payout) game.lastPayout = event.outcome.payout;
+    updateTopbar(true);
+
+    if (event.outcome?.payout && game.phase === 'shop') {
+      ui.screen = 'table';
+      render();
+      openModal('payout', { payout: event.outcome.payout });
+      ui.payout = event.outcome.payout;
+      sound.shop();
+      return;
+    }
+    if (game.phase === 'gameover') {
+      ui.screen = 'gameover';
+      render();
+      sound.lose();
+      return;
+    }
+    if (game.phase === 'victory') {
+      ui.screen = 'victory';
+      render();
+      sound.win();
+      return;
+    }
+    ui.screen = screenForPhase(game.phase);
+    render();
+    for (const item of event.result.events) {
+      if (item.kind === 'destroy') toast(item.text, 'warn');
+      if (item.kind === 'notice' && item.text.includes('得分 0')) toast(item.text, 'warn');
+    }
+    if (event.message) toast(event.message, mine ? 'good' : 'info');
+    return;
+  }
+
+  if (ui.mode !== 'lan' || !ui.net) return;
+  applyLanState(event.state, { renderNow: true });
+  if (event.action === 'begin-blind') sound.shuffle();
+  if (event.action === 'discard') sound.shuffle();
+  if (event.action === 'use-consumable') sound.buy();
+  if (event.action === 'buy' || event.action === 'reroll') sound.buy();
+  if (event.action === 'sell-joker' || event.action === 'sell-consumable') sound.money();
+  if (event.action === 'next-blind' || event.action === 'endless') sound.click();
+  if (event.message && event.action !== 'move-joker') {
+    toast(event.message, mine ? 'good' : 'info');
+  }
+  if (event.action === 'restart') {
+    ui.selected.clear();
+    ui.targeting = null;
+    ui.screen = 'select';
+    ui.lanStrikeArmed = false;
+    render();
+  }
+}
+
 function returnToTitle() {
   saveRun();
   ui.screen = 'menu';
@@ -1572,8 +2290,12 @@ function returnToTitle() {
 function handleCard(cardId) {
   if (ui.animating || ui.modal) return;
   if (ui.screen !== 'table' || !ui.game.round) return;
+  if (ui.mode === 'lan' && !lanMyTurn()) {
+    toast(`等待「${ui.game.players[ui.game.turn].name}」出牌`, 'warn');
+    return;
+  }
   const game = ui.game;
-  const card = game.round.hand.find((item) => item.id === cardId);
+  const card = game.currentHand.find((item) => item.id === cardId);
   if (!card) return;
   const limit = ui.targeting ? CONSUMABLES[ui.targeting.defId]?.target.max ?? MAX_SELECTED : MAX_SELECTED;
 
@@ -1591,15 +2313,48 @@ function handleCard(cardId) {
   refreshSelection();
 }
 
+function lanMyTurn() {
+  return ui.mode !== 'lan' || Boolean(ui.net && ui.net.playerIndex === ui.game.turn);
+}
+
+function isLanHost() {
+  return ui.mode !== 'lan' || ui.net?.playerIndex === 0;
+}
+
+async function lanSend(action) {
+  if (ui.mode !== 'lan' || !ui.net) return false;
+  if (ui.lanPending) return false;
+  ui.lanPending = true;
+  try {
+    const response = await ui.net.send(action);
+    if (!response.ok) {
+      ui.lanPending = false;
+      toast(response.reason ?? '操作没有成功', 'warn');
+      sound.error();
+      return false;
+    }
+    return true;
+  } catch (error) {
+    ui.lanPending = false;
+    console.error(error);
+    toast('网络连接中断，正在尝试重连', 'warn');
+    return false;
+  }
+}
+
 async function handlePlay() {
-  if (ui.animating) return;
+  if (ui.animating || ui.lanPending) return;
   if (ui.targeting) {
     toast('请先使用或取消当前塔罗牌');
     return;
   }
   const game = ui.game;
   if (ui.screen !== 'table' || game.phase !== 'playing' || !game.round) return;
-  const ids = game.round.hand.filter((card) => ui.selected.has(card.id)).map((card) => card.id);
+  if (!lanMyTurn()) {
+    toast(`还没轮到你，现在是「${game.players[game.turn].name}」的行动`, 'warn');
+    return;
+  }
+  const ids = game.currentHand.filter((card) => ui.selected.has(card.id)).map((card) => card.id);
   if (!ids.length) {
     toast('至少选择 1 张牌');
     shakeButton('play');
@@ -1607,7 +2362,14 @@ async function handlePlay() {
     return;
   }
 
-  const outcome = game.playHand(ids);
+  if (ui.mode === 'lan') {
+    await lanSend({ type: 'play', ids, strike: ui.lanStrikeArmed });
+    return;
+  }
+
+  const outcome = game.playHand(ids, {
+    strike: game.coop && (ui.mode === 'lan' ? ui.lanStrikeArmed : game.strikeArmed),
+  });
   if (!outcome.ok) {
     toast(outcome.reason, 'warn');
     shakeButton('play');
@@ -1664,19 +2426,32 @@ async function handlePlay() {
     if (event.kind === 'destroy') toast(event.text, 'warn');
     if (event.kind === 'notice' && event.text.includes('得分 0')) toast(event.text, 'warn');
   }
+  if (ui.mode === 'coop') {
+    toast(`轮到 ${game.players[game.turn].name} 出手`, 'info');
+  }
 }
 
 async function handleDiscard() {
-  if (ui.animating || ui.targeting) return;
+  if (ui.animating || ui.lanPending || ui.targeting) return;
   const game = ui.game;
   if (ui.screen !== 'table' || game.phase !== 'playing' || !game.round) return;
-  const ids = game.round.hand.filter((card) => ui.selected.has(card.id)).map((card) => card.id);
+  if (!lanMyTurn()) {
+    toast(`还没轮到你，现在是「${game.players[game.turn].name}」的行动`, 'warn');
+    return;
+  }
+  const ids = game.currentHand.filter((card) => ui.selected.has(card.id)).map((card) => card.id);
   if (!ids.length) {
     toast('至少选择 1 张牌');
     shakeButton('discard');
     sound.error();
     return;
   }
+
+  if (ui.mode === 'lan') {
+    await lanSend({ type: 'discard', ids });
+    return;
+  }
+
   const outcome = game.discard(ids);
   if (!outcome.ok) {
     toast(outcome.reason, 'warn');
@@ -1698,11 +2473,15 @@ async function handleDiscard() {
   render();
 }
 
-function handleConsumable(index) {
-  if (ui.animating || ui.modal) return;
+async function handleConsumable(index) {
+  if (ui.animating || ui.lanPending || ui.modal) return;
   const game = ui.game;
   if (ui.screen !== 'table' || game.phase !== 'playing') {
     toast('消耗品只能在盲注回合内使用');
+    return;
+  }
+  if (!lanMyTurn()) {
+    toast(`还没轮到你，现在是「${game.players[game.turn].name}」的行动`, 'warn');
     return;
   }
   const item = game.consumables[index];
@@ -1730,6 +2509,11 @@ function handleConsumable(index) {
     return;
   }
 
+  if (ui.mode === 'lan') {
+    await lanSend({ type: 'use-consumable', index, targetIds: [] });
+    return;
+  }
+
   const result = game.useConsumable(index, []);
   if (!result.ok) {
     toast(result.reason, 'warn');
@@ -1742,10 +2526,23 @@ function handleConsumable(index) {
   render();
 }
 
-function confirmTarget() {
+async function confirmTarget() {
   if (!ui.targeting) return;
   const game = ui.game;
   const ids = [...ui.selected];
+  if (ui.mode === 'lan') {
+    const ok = await lanSend({
+      type: 'use-consumable',
+      index: ui.targeting.index,
+      targetIds: ids,
+    });
+    if (ok) {
+      ui.targeting = null;
+      ui.selected.clear();
+      render();
+    }
+    return;
+  }
   const result = game.useConsumable(ui.targeting.index, ids);
   if (!result.ok) {
     toast(result.reason, 'warn');
@@ -1771,8 +2568,12 @@ function cancelTarget() {
 function sortHand() {
   if (ui.animating || ui.screen !== 'table' || !ui.game.round) return;
   ui.sortMode = ui.sortMode === 'rank' ? 'suit' : 'rank';
-  ui.game.round.hand =
-    ui.sortMode === 'rank' ? sortByRank(ui.game.round.hand) : sortBySuit(ui.game.round.hand);
+  if (ui.mode !== 'lan') {
+    ui.game.currentHand =
+      ui.sortMode === 'rank'
+        ? sortByRank(ui.game.currentHand)
+        : sortBySuit(ui.game.currentHand);
+  }
   saveSortPref();
   sound.shuffle();
   render();
@@ -1782,8 +2583,12 @@ function sortHand() {
 function setSortMode(mode) {
   if (ui.animating || ui.screen !== 'table' || !ui.game.round) return;
   ui.sortMode = mode === 'suit' ? 'suit' : 'rank';
-  ui.game.round.hand =
-    ui.sortMode === 'rank' ? sortByRank(ui.game.round.hand) : sortBySuit(ui.game.round.hand);
+  if (ui.mode !== 'lan') {
+    ui.game.currentHand =
+      ui.sortMode === 'rank'
+        ? sortByRank(ui.game.currentHand)
+        : sortBySuit(ui.game.currentHand);
+  }
   saveSortPref();
   sound.shuffle();
   render();
@@ -1847,7 +2652,7 @@ function popcount(value) {
 function findRecommendedHand() {
   const game = ui.game;
   if (!game.round) return null;
-  const hand = game.round.hand;
+  const hand = game.currentHand;
   if (!hand.length) return null;
   const boss = game.round.bossId;
   let best = null;
@@ -1885,7 +2690,11 @@ function recommendHand() {
 }
 
 function handleBuy(index) {
-  if (ui.animating) return;
+  if (ui.animating || ui.lanPending) return;
+  if (ui.mode === 'lan') {
+    lanSend({ type: 'buy', index });
+    return;
+  }
   const result = ui.game.buyShopItem(index);
   if (!result.ok) {
     toast(result.reason, 'warn');
@@ -1903,6 +2712,11 @@ function handleBuy(index) {
 }
 
 function handleReroll() {
+  if (ui.lanPending) return;
+  if (ui.mode === 'lan') {
+    lanSend({ type: 'reroll' });
+    return;
+  }
   const game = ui.game;
   const result = game.rerollShop();
   if (!result.ok) {
@@ -1917,6 +2731,11 @@ function handleReroll() {
 }
 
 function handleSellJoker(uid) {
+  if (ui.lanPending) return;
+  if (ui.mode === 'lan') {
+    lanSend({ type: 'sell-joker', uid });
+    return;
+  }
   const result = ui.game.sellJoker(uid);
   if (!result.ok) {
     toast(result.reason, 'warn');
@@ -1931,7 +2750,11 @@ function handleSellJoker(uid) {
 }
 
 function handleMoveJoker(uid, dir) {
-  if (ui.animating) return;
+  if (ui.animating || ui.lanPending) return;
+  if (ui.mode === 'lan') {
+    lanSend({ type: 'move-joker', uid, delta: Number(dir) });
+    return;
+  }
   const result = ui.game.moveJoker(uid, Number(dir));
   if (!result.ok) {
     toast(result.reason);
@@ -1943,6 +2766,11 @@ function handleMoveJoker(uid, dir) {
 }
 
 function handleSellConsumable(uid) {
+  if (ui.lanPending) return;
+  if (ui.mode === 'lan') {
+    lanSend({ type: 'sell-consumable', uid });
+    return;
+  }
   const result = ui.game.sellConsumable(uid);
   if (!result.ok) {
     toast(result.reason, 'warn');
@@ -1957,6 +2785,15 @@ function handleSellConsumable(uid) {
 }
 
 function handleNextBlind() {
+  if (ui.lanPending) return;
+  if (ui.mode === 'lan') {
+    if (!isLanHost()) {
+      toast('只有房主可以前往下一关', 'warn');
+      return;
+    }
+    lanSend({ type: 'next-blind' });
+    return;
+  }
   const result = ui.game.nextBlind();
   if (!result.ok) {
     toast(result.reason, 'warn');
@@ -1978,12 +2815,46 @@ function handleNextBlind() {
 function handleAction(action, element) {
   switch (action) {
     case 'start':
+    case 'start-solo':
       requestStart();
+      break;
+    case 'start-coop':
+      startCoopFromMenu();
+      break;
+    case 'menu-mode':
+      ui.menuMode = ['solo', 'coop', 'lan'].includes(element.dataset.mode)
+        ? element.dataset.mode
+        : 'solo';
+      ui.lanError = '';
+      render();
+      break;
+    case 'create-room':
+      createLanRoom();
+      break;
+    case 'join-room':
+      joinLanRoom();
+      break;
+    case 'resume-room':
+      resumeLanRoom();
+      break;
+    case 'copy-invite':
+      copyInviteLink();
+      break;
+    case 'leave-lan':
+      leaveLanRoom();
+      break;
+    case 'arm-strike':
+      toggleTeamStrike();
       break;
     case 'continue-run':
       continueRun();
       break;
     case 'begin-blind': {
+      if (ui.lanPending) return;
+      if (ui.mode === 'lan') {
+        lanSend({ type: 'begin-blind' });
+        return;
+      }
       const result = ui.game.beginBlind();
       if (!result.ok) {
         toast(result.reason, 'warn');
@@ -1995,6 +2866,9 @@ function handleAction(action, element) {
       sound.shuffle();
       updateTopbar();
       render();
+      if (ui.game.coop) {
+        toast(`${ui.game.players[0].name} 先手 · 交替打出不同牌型可攒默契`, 'info');
+      }
       break;
     }
     case 'card':
@@ -2064,6 +2938,14 @@ function handleAction(action, element) {
       closeModal();
       break;
     case 'endless': {
+      if (ui.mode === 'lan') {
+        if (!isLanHost()) {
+          toast('只有房主可以继续无尽模式', 'warn');
+          return;
+        }
+        lanSend({ type: 'endless' });
+        return;
+      }
       const result = ui.game.continueEndless();
       if (!result.ok) {
         toast(result.reason, 'warn');
@@ -2078,10 +2960,22 @@ function handleAction(action, element) {
       break;
     }
     case 'restart-run':
-      startNewRun(randomSeed(), { skipMenu: true });
+      if (ui.mode === 'lan') {
+        if (!isLanHost()) {
+          toast('只有房主可以重开一局', 'warn');
+          return;
+        }
+        lanSend({ type: 'restart', seed: randomSeed() });
+        return;
+      }
+      startNewRun(randomSeed(), { skipMenu: true, coop: ui.mode === 'coop', names: ui.names });
       toast('新的一局，祝你好运。', 'good');
       break;
     case 'to-menu':
+      if (ui.mode === 'lan') {
+        leaveLanRoom();
+        return;
+      }
       startNewRun(randomSeed());
       break;
     case 'to-title':
@@ -2089,14 +2983,29 @@ function handleAction(action, element) {
       openModal('confirm-title');
       break;
     case 'confirm-title':
-      returnToTitle();
+      if (ui.mode === 'lan') leaveLanRoom();
+      else returnToTitle();
       break;
-    case 'confirm-new-run':
+    case 'confirm-new-run': {
+      const requestedSeed = (document.getElementById('new-run-seed')?.value || '').trim();
+      const pending = ui.pendingStart;
       clearRun();
       ui.modal = null;
       ui.modalData = null;
-      handleStart((document.getElementById('new-run-seed')?.value || '').trim() || randomSeed());
+      ui.pendingStart = null;
+      if (pending?.mode === 'coop') {
+        startNewRun(requestedSeed || pending.seed || randomSeed(), {
+          skipMenu: true,
+          coop: true,
+          names: pending.names,
+        });
+        sound.click();
+        toast('双人合作：轮流出手，攒满默契后释放 ×2 合击', 'good');
+      } else {
+        handleStart(requestedSeed || randomSeed());
+      }
       break;
+    }
     case 'open-deck':
       openModal('deck');
       break;
@@ -2153,12 +3062,23 @@ function updateSoundButton() {
 
 document.addEventListener('keydown', (event) => {
   if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
-    if (event.target.id === 'seed-input' && event.key === 'Enter') {
-      event.preventDefault();
-      handleStart();
-    } else if (event.target.id === 'new-run-seed' && event.key === 'Enter') {
-      event.preventDefault();
-      document.querySelector('[data-action="confirm-new-run"]')?.click();
+    if (event.key === 'Enter') {
+      if (event.target.id === 'solo-seed' || event.target.id === 'seed-input') {
+        event.preventDefault();
+        handleStart();
+      } else if (event.target.id === 'coop-seed') {
+        event.preventDefault();
+        startCoopFromMenu();
+      } else if (event.target.id === 'lan-seed') {
+        event.preventDefault();
+        createLanRoom();
+      } else if (event.target.id === 'lan-code') {
+        event.preventDefault();
+        joinLanRoom();
+      } else if (event.target.id === 'new-run-seed') {
+        event.preventDefault();
+        document.querySelector('[data-action="confirm-new-run"]')?.click();
+      }
     }
     return;
   }
@@ -2212,7 +3132,7 @@ document.addEventListener('keydown', (event) => {
 
   if (/^[1-8]$/.test(event.key)) {
     const index = Number(event.key) - 1;
-    const card = ui.game.round.hand[index];
+    const card = ui.game.currentHand[index];
     if (card) {
       event.preventDefault();
       handleCard(card.id);
@@ -2277,6 +3197,7 @@ window.__jokersGambit = {
 };
 
 window.addEventListener('beforeunload', () => {
+  if (ui.mode === 'lan' || ui.screen === 'menu') return;
   if (['select', 'playing', 'shop'].includes(ui.game.phase)) saveRun();
 });
 
