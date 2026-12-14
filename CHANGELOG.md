@@ -14,6 +14,8 @@ Phone-first UI and LAN-only multiplayer.
   score/HUD, 8 cards fitting on one row, horizontally scrollable companion and
   consumable panels, and an always-visible action bar.
 - Mobile table hint shows the target and selection state in the felt area.
+- The mobile sort toolbar now occupies its own row and reserves headroom for the
+  selected-card lift, so it no longer covers the rightmost hand cards.
 - Joker row compacts to filled jokers only and hides table reorder arrows;
   shopping becomes a 2-column grid with the controls below the cards.
 - Mobile menu, select screen, modal sizing and LAN room form are compacted.
