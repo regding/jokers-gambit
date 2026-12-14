@@ -17,6 +17,29 @@
 
 ## 快速开始
 
+### Docker（推荐的本地部署方式）
+
+需要 Docker Desktop 或 Docker Engine + Compose：
+
+```bash
+docker compose up -d --build
+# 打开 http://localhost:4173
+```
+
+手机联机时需要让邀请链接使用宿主机的局域网地址：
+
+```bash
+# macOS / Linux
+PUBLIC_URL=http://192.168.1.23:4173 docker compose up -d --build
+
+# Windows PowerShell
+$env:PUBLIC_URL="http://192.168.1.23:4173"; docker compose up -d --build
+```
+
+容器启动后可用 `docker compose logs -f` 查看地址，`docker compose down` 停止。
+
+### 直接运行 Node
+
 需要 Node.js 18+（开发时使用 Node 24）。
 
 ```bash
@@ -24,13 +47,7 @@ npm start
 # 打开 http://localhost:4173
 ```
 
-也可以直接运行：
-
-```bash
-node server.js
-```
-
-Windows 下可双击 `play.bat`；macOS / Linux 可运行 `sh play.sh`。
+也可以直接运行 `node server.js`。Windows 下可双击 `play.bat`；macOS / Linux 可运行 `sh play.sh`。
 
 ### 局域网双人
 
@@ -164,6 +181,8 @@ npm run package   # 生成 release/jokers-gambit-1.2.0/
 ├─ index.html                 页面骨架
 ├─ styles.css                 牌桌、卡牌、商店、弹窗与动画
 ├─ server.js                  静态服务器 + 局域网房间 API / SSE
+├─ Dockerfile                 Node 容器镜像（含健康检查）
+├─ docker-compose.yml         一条命令构建 / 启动本地容器
 ├─ play.bat / play.sh         一键启动并打开浏览器
 ├─ scripts/package.js         生成 release 发布目录
 ├─ src/

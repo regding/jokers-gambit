@@ -2,9 +2,11 @@
 
 ## 运行要求
 
-- Node.js 18 或更高版本（无 npm 运行时依赖）。
-- `npm start` → http://localhost:4173
+- 推荐 Docker Desktop / Docker Engine + Compose：
+  `docker compose up -d --build` → http://localhost:4173
+- 或 Node.js 18+：`npm start` → http://localhost:4173
 - Windows 可双击 `play.bat`；macOS / Linux 可运行 `sh play.sh`。
+- 手机联机时设置 `PUBLIC_URL=http://<本机IP>:4173`，让邀请链接使用宿主机地址。
 - 固定种子：`http://localhost:4173/?seed=SHOWCASE`
 - 局域网：同一 Wi-Fi 设备（手机 / 电脑）打开终端打印的
   `http://<本机IP>:4173`；房主创建房间，朋友用房间码或 `?room=ABCDEF`
@@ -51,6 +53,11 @@ npm run verify    # 同上
 node --check src/ui/main.js
 node --check src/server/rooms.js
 node --check src/net/client.js
+
+# Docker 部署验证
+docker compose up -d --build
+docker inspect --format '{{.State.Health.Status}}' jokers-gambit-standalone
+docker run --rm jokers-gambit:local node --test tests/run-all.mjs
 ```
 
 浏览器验收（无头 Chrome / DevTools 协议）覆盖：

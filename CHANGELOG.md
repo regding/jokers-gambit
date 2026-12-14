@@ -19,6 +19,14 @@ Phone-first UI and LAN-only multiplayer.
 - Mobile menu, select screen, modal sizing and LAN room form are compacted.
 - Verified at 390x844, 360x640 and 430x932 with no horizontal page overflow.
 
+### Deployment
+
+- Added a Node 20 Alpine Dockerfile, compose file, health check and
+  `.dockerignore`.
+- `PUBLIC_URL` lets Docker deployments advertise the host's LAN address instead
+  of the container's internal IP, so phone invite links work.
+- Verified the production image with all 114 tests inside the container.
+
 ### Multiplayer scope
 
 - Removed the local same-screen co-op entry. Multiplayer is now LAN only.

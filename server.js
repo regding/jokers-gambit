@@ -149,6 +149,8 @@ function parseRoomPath(pathname) {
 }
 
 function lanUrls() {
+  const explicit = String(process.env.PUBLIC_URL ?? '').trim().replace(/\/+$/, '');
+  if (explicit) return [explicit];
   const found = [];
   const interfaces = networkInterfaces();
   for (const entries of Object.values(interfaces)) {

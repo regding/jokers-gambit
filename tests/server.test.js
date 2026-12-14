@@ -33,7 +33,12 @@ async function post(path, body) {
 test('the zero-dependency server serves the game and LAN rooms', { timeout: 25000 }, async (t) => {
   const child = spawn(process.execPath, ['server.js'], {
     cwd: new URL('..', import.meta.url),
-    env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1' },
+    env: {
+      ...process.env,
+      PORT: String(PORT),
+      HOST: '127.0.0.1',
+      PUBLIC_URL: 'http://192.168.1.23:4173',
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   t.after(async () => {
@@ -50,7 +55,7 @@ test('the zero-dependency server serves the game and LAN rooms', { timeout: 2500
   assert.match(await page.text(), /小丑赌局/);
   const network = await fetch(`${BASE}/api/network`).then((response) => response.json());
   assert.equal(network.ok, true);
-  assert.ok(Array.isArray(network.urls));
+  assert.deepEqual(network.urls, ['http://192.168.1.23:4173']);
   const script = await fetch(`${BASE}/src/net/client.js`);
   assert.equal(script.status, 200);
   assert.match(script.headers.get('content-type'), /javascript/);
