@@ -51,7 +51,7 @@ const SORT_KEY = 'jokers-gambit-sort';
 const FACE_KEY = 'jokers-gambit-faces';
 const LAN_SESSION_KEY = 'jokers-gambit-lan-session';
 const NAME_KEY = 'jokers-gambit-names';
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 
 function loadNames() {
   try {
@@ -122,7 +122,13 @@ function readSavedRun() {
   try {
     const raw = localStorage.getItem(RUN_KEY);
     if (!raw) return null;
-    return decodeRunPayload(raw).payload;
+    const payload = decodeRunPayload(raw).payload;
+    // Local co-op was removed; LAN rooms live on the server instead.
+    if (payload.snapshot?.coop) {
+      console.warn('旧本地双人存档已停用。');
+      return null;
+    }
+    return payload;
   } catch (error) {
     console.warn('无法读取存档，已清除：', error);
     try {
@@ -179,7 +185,6 @@ const ui = {
   net: null,
   menuBusy: false,
   lanError: '',
-  pendingStart: null,
 };
 
 let lastMoney = null;
@@ -538,7 +543,6 @@ function renderMenu() {
   ];
   const saved = ui.savedRun;
   const meta = saved?.meta;
-  const savedCoop = Boolean(saved?.snapshot?.coop);
   const mode = ui.menuMode;
   const best = ui.best
     ? `最高纪录：底注 ${ui.best.ante} · ${ui.best.rounds} 个盲注`
@@ -566,10 +570,10 @@ function renderMenu() {
           <span class="logo-joker">🤡</span>
           <span class="logo-suit">♠</span>
         </div>
-        <p class="logo-kicker">ROGUELIKE POKER · 1–2 PLAYERS</p>
+        <p class="logo-kicker">ROGUELIKE POKER · SOLO / LAN</p>
         <h1 class="game-logo">小丑赌局</h1>
         <p class="logo-en">JOKER'S GAMBIT</p>
-        <p class="tagline">一副扑克，一桌小丑，<br />两个人把倍数滚上天的豪赌。</p>
+        <p class="tagline">一副扑克，一桌小丑，<br />和朋友在同一 Wi-Fi 下把倍数滚上天。</p>
       </div>
 
       <div class="menu-actions">
@@ -577,7 +581,7 @@ function renderMenu() {
           saved
             ? `
         <button type="button" class="big-btn primary continue-btn" data-action="continue-run">
-          <span>继续游戏${savedCoop ? ' · 双人合作' : ''}</span>
+          <span>继续游戏</span>
           <small>底注 ${meta?.ante ?? '?'} · ${esc(meta?.blind ?? '进行中')} · $${meta?.money ?? 0}</small>
         </button>`
             : ''
@@ -586,8 +590,6 @@ function renderMenu() {
         <div class="menu-modes" role="tablist" aria-label="游戏模式">
           <button type="button" class="mode-tab ${mode === 'solo' ? 'active' : ''}"
             data-action="menu-mode" data-mode="solo" role="tab" aria-selected="${mode === 'solo'}">单人</button>
-          <button type="button" class="mode-tab ${mode === 'coop' ? 'active' : ''}"
-            data-action="menu-mode" data-mode="coop" role="tab" aria-selected="${mode === 'coop'}">本地双人</button>
           <button type="button" class="mode-tab ${mode === 'lan' ? 'active' : ''}"
             data-action="menu-mode" data-mode="lan" role="tab" aria-selected="${mode === 'lan'}">局域网联机</button>
         </div>
@@ -602,19 +604,7 @@ function renderMenu() {
             </label>
             <button type="button" class="big-btn primary" data-action="start-solo" ${busy}>开始单人挑战</button>
             <p class="menu-hint">经典单人 Roguelike：4 次出牌、3 次弃牌，独自把一套小丑滚成天文数字。</p>`
-              : mode === 'coop'
-                ? `
-            <div class="name-row">
-              <label class="seed-field"><span>玩家 1</span><input id="coop-name-1" type="text" maxlength="16" value="${esc(ui.names.one)}" /></label>
-              <label class="seed-field"><span>玩家 2</span><input id="coop-name-2" type="text" maxlength="16" value="${esc(ui.names.two)}" /></label>
-            </div>
-            <label class="seed-field">
-              <span>牌局种子</span>
-              <input id="coop-seed" type="text" value="${esc(ui.seed)}" maxlength="24" spellcheck="false" autocomplete="off" />
-            </label>
-            <button type="button" class="big-btn primary" data-action="start-coop" ${busy}>同一块屏幕 · 开始</button>
-            <p class="menu-hint">两人各自 8 张手牌，轮流出手，共享金钱、小丑和商店。目标 ×1.6，出牌 6 次；交替打出不同牌型可攒「默契」，释放 ×2 合击。</p>`
-                : `
+              : `
             <label class="seed-field">
               <span>你的名字</span>
               <input id="lan-name" type="text" maxlength="16" value="${esc(ui.names.one)}" />
@@ -640,7 +630,7 @@ function renderMenu() {
           }
         </div>
 
-        <button type="button" class="text-btn menu-help-link" data-action="help">玩法说明 · 双人规则</button>
+        <button type="button" class="text-btn menu-help-link" data-action="help">玩法说明 · 联机</button>
       </div>
 
       <p class="menu-best">${esc(best)}</p>
@@ -923,7 +913,7 @@ function renderTable() {
 
       <section class="center-column">
         ${lanBannerHTML()}
-        <div class="joker-zone">
+        <div class="joker-zone ${game.jokers.length ? '' : 'is-empty'}">
           <div class="zone-head"><span>小丑</span><span>${game.jokers.length} / ${MAX_JOKERS}</span></div>
           <div class="joker-row">${jokerSlotsHTML()}</div>
         </div>
@@ -933,7 +923,7 @@ function renderTable() {
         <div class="score-panel panel">
           <div class="score-panel-top">
             <div class="round-total">
-              <span class="eyebrow">本回合得分</span>
+              <span class="eyebrow">${esc(boss ? `本回合 · 头目 ${boss.name}` : `本回合 · ${round.blindName}`)}</span>
               <div class="round-score"><span id="round-score-display">${fmt(round.roundScore)}</span><small>/ ${fmt(round.target)}</small></div>
             </div>
             <div class="score-preview">
@@ -942,6 +932,7 @@ function renderTable() {
             </div>
           </div>
           <div class="progress"><div id="round-progress-fill" style="width:${progress}%"></div></div>
+          ${boss ? `<p class="mobile-boss-note">${esc(boss.desc)}</p>` : ''}
           <div class="equation-row">
             <div class="stat-badge chips"><span id="chips-value">${preview.chips}</span><small>筹码</small></div>
             <span class="times">×</span>
@@ -949,6 +940,8 @@ function renderTable() {
             <div class="selection-count" id="selection-count">${ui.selected.size} / ${MAX_SELECTED} 已选</div>
           </div>
         </div>
+
+        <div class="mobile-table-hint" id="mobile-table-hint"></div>
 
         <div class="hand-zone">
           <div class="table-watermark" aria-hidden="true">
@@ -1258,10 +1251,10 @@ function renderHelpModal() {
         <p>在 8 个底注中击败「小盲注 → 大盲注 → 头目关」。每个盲注都有一个目标分数，用有限的手牌打出足够分数即可过关。击败底注 8 的头目即获胜，也可以继续无尽模式。</p>
       </section>
       <section class="help-coop">
-        <h3>双人合作 · 本地 / 局域网</h3>
+        <h3>局域网双人合作</h3>
         <p>两人共享金钱、小丑、消耗品和商店，但<b>各有 8 张手牌</b>，轮流打出。每轮共有 <b>6 次出牌</b>，每人 <b>2 次弃牌</b>，目标分数为单人的 <b>1.6 倍</b>。</p>
         <p>一位玩家打出一手后，轮到另一位。若两人连续打出的<b>牌型不同</b>，会获得更多「默契」；默契攒满 3 点后，当前玩家可以释放<b>默契合击</b>，让这一手最终倍数 <b>×2</b>。合击是共享资源，留给葫芦、同花顺这样的爆发手更划算。</p>
-        <p><b>本地双人：</b>同一块屏幕、同一套键鼠，轮流出手；搭档的手牌在右侧可见。<b>局域网联机：</b>房主在菜单里创建房间，朋友在同一 Wi-Fi 下输入房间码或打开邀请链接加入；服务器是权威状态，两边实时同步，掉线后可从菜单恢复房间。</p>
+        <p><b>联机方式：</b>房主在菜单里创建房间，朋友在同一 Wi-Fi 下打开邀请链接或输入房间码加入；服务器是权威状态，两边实时同步，刷新或暂时离开后可从菜单恢复房间。手机和电脑可以混合联机。</p>
       </section>
       <section>
         <h3>回合</h3>
@@ -1504,7 +1497,6 @@ function openModal(type, data = null) {
 
 function closeModal() {
   if (!ui.modal) return;
-  ui.pendingStart = null;
   if (ui.modal.type === 'payout') {
     ui.modal = null;
     ui.modalData = null;
@@ -1537,10 +1529,6 @@ function updateTopbar(animateMoney = false) {
       modeEl.hidden = false;
       modeEl.textContent = `联机 ${ui.room.code}`;
       modeEl.classList.toggle('offline', ui.lanStatus !== 'online');
-    } else if (ui.mode === 'coop') {
-      modeEl.hidden = false;
-      modeEl.textContent = '本地双人';
-      modeEl.classList.remove('offline');
     } else {
       modeEl.hidden = true;
       modeEl.textContent = '';
@@ -1574,6 +1562,8 @@ function updateTopbar(animateMoney = false) {
 }
 
 function render() {
+  document.body.dataset.screen = ui.screen;
+  document.body.dataset.mode = ui.mode;
   updateTopbar();
   if (ui.screen === 'menu') screenEl.innerHTML = renderMenu();
   else if (ui.screen === 'select') screenEl.innerHTML = renderSelect();
@@ -1602,6 +1592,19 @@ function refreshHUD() {
   if (selectionCount) selectionCount.textContent = `${ui.selected.size} / ${limit} 已选`;
 
   const game = ui.game;
+  const hint = document.getElementById('mobile-table-hint');
+  if (hint) {
+    const myTurn = ui.mode !== 'lan' || ui.net?.playerIndex === game.turn;
+    if (!myTurn) {
+      hint.textContent = `等待「${game.players[game.turn].name}」出牌`;
+    } else if (ui.targeting) {
+      hint.textContent = '选择目标牌，再点「使用」';
+    } else if (ui.selected.size) {
+      hint.textContent = `已选 ${ui.selected.size} 张 · 点击下方「出牌」`;
+    } else {
+      hint.textContent = `目标 ${fmt(game.round?.target ?? 0)} · 轻点手牌选择 · 最多 5 张`;
+    }
+  }
   const playBtn = screenEl.querySelector('[data-action="play"]');
   const discardBtn = screenEl.querySelector('[data-action="discard"]');
   const myTurn = ui.mode !== 'lan' || ui.net?.playerIndex === game.turn;
@@ -1759,16 +1762,12 @@ async function animateScoring(result) {
 /*                               actions                               */
 /* ------------------------------------------------------------------ */
 
-function startNewRun(seed, { skipMenu = false, coop = false, names = null } = {}) {
+function startNewRun(seed, { skipMenu = false } = {}) {
   clearRun();
-  ui.mode = coop ? 'coop' : 'solo';
+  ui.mode = 'solo';
   ui.room = null;
   ui.lanStrikeArmed = false;
-  ui.game = new Game({
-    seed,
-    coop,
-    playerNames: names ? [names.one, names.two] : [],
-  });
+  ui.game = new Game({ seed });
   ui.seed = seed;
   ui.selected.clear();
   ui.targeting = null;
@@ -1823,7 +1822,6 @@ function handleStart(seedOverride = null) {
 }
 
 function requestStart() {
-  ui.pendingStart = null;
   if (ui.savedRun) {
     openModal('confirm-new-run');
     return;
@@ -1839,14 +1837,17 @@ function continueRun() {
   try {
     const decoded = decodeRunPayload(ui.savedRun);
     const game = decoded.game;
+    if (game.coop) {
+      clearRun();
+      ui.savedRun = null;
+      render();
+      toast('本地双人已停用，请从「局域网联机」创建房间', 'warn');
+      return;
+    }
     closeLanClient();
-    ui.mode = game.coop ? 'coop' : 'solo';
+    ui.mode = 'solo';
     ui.room = null;
     ui.lanStrikeArmed = false;
-    if (game.coop && game.players) {
-      ui.names = { one: game.players[0].name, two: game.players[1].name };
-      saveNames(ui.names.one, ui.names.two);
-    }
     ui.game = game;
     ui.savedRun = decoded.payload;
     ui.seed = decoded.payload.meta?.seed ?? game.seedInput;
@@ -1885,24 +1886,6 @@ function screenForPhase(phase) {
   if (phase === 'victory') return 'victory';
   if (phase === 'playing') return 'table';
   return 'menu';
-}
-
-function startCoopFromMenu() {
-  const one = (document.getElementById('coop-name-1')?.value || '').trim() || '玩家 1';
-  const two = (document.getElementById('coop-name-2')?.value || '').trim() || '玩家 2';
-  const seed =
-    (document.getElementById('coop-seed')?.value || '').trim() || ui.seed || randomSeed();
-  ui.names = { one: one.slice(0, 16), two: two.slice(0, 16) };
-  saveNames(ui.names.one, ui.names.two);
-  ui.lanError = '';
-  if (ui.savedRun) {
-    ui.pendingStart = { mode: 'coop', seed, names: { ...ui.names } };
-    openModal('confirm-new-run');
-    return;
-  }
-  startNewRun(seed, { skipMenu: true, coop: true, names: ui.names });
-  sound.click();
-  toast('双人合作：轮流出手，攒满默契后释放 ×2 合击', 'good');
 }
 
 function closeLanClient() {
@@ -2087,7 +2070,6 @@ function leaveLanRoom() {
   ui.modal = null;
   ui.modalData = null;
   ui.payout = null;
-  ui.pendingStart = null;
   ui.game = new Game({ seed: randomSeed() });
   scoreLayer.innerHTML = '';
   modalLayer.classList.remove('open');
@@ -2367,9 +2349,7 @@ async function handlePlay() {
     return;
   }
 
-  const outcome = game.playHand(ids, {
-    strike: game.coop && (ui.mode === 'lan' ? ui.lanStrikeArmed : game.strikeArmed),
-  });
+  const outcome = game.playHand(ids);
   if (!outcome.ok) {
     toast(outcome.reason, 'warn');
     shakeButton('play');
@@ -2425,9 +2405,6 @@ async function handlePlay() {
   for (const event of outcome.result.events) {
     if (event.kind === 'destroy') toast(event.text, 'warn');
     if (event.kind === 'notice' && event.text.includes('得分 0')) toast(event.text, 'warn');
-  }
-  if (ui.mode === 'coop') {
-    toast(`轮到 ${game.players[game.turn].name} 出手`, 'info');
   }
 }
 
@@ -2818,13 +2795,8 @@ function handleAction(action, element) {
     case 'start-solo':
       requestStart();
       break;
-    case 'start-coop':
-      startCoopFromMenu();
-      break;
     case 'menu-mode':
-      ui.menuMode = ['solo', 'coop', 'lan'].includes(element.dataset.mode)
-        ? element.dataset.mode
-        : 'solo';
+      ui.menuMode = element.dataset.mode === 'lan' ? 'lan' : 'solo';
       ui.lanError = '';
       render();
       break;
@@ -2968,7 +2940,7 @@ function handleAction(action, element) {
         lanSend({ type: 'restart', seed: randomSeed() });
         return;
       }
-      startNewRun(randomSeed(), { skipMenu: true, coop: ui.mode === 'coop', names: ui.names });
+      startNewRun(randomSeed(), { skipMenu: true });
       toast('新的一局，祝你好运。', 'good');
       break;
     case 'to-menu':
@@ -2988,22 +2960,10 @@ function handleAction(action, element) {
       break;
     case 'confirm-new-run': {
       const requestedSeed = (document.getElementById('new-run-seed')?.value || '').trim();
-      const pending = ui.pendingStart;
       clearRun();
       ui.modal = null;
       ui.modalData = null;
-      ui.pendingStart = null;
-      if (pending?.mode === 'coop') {
-        startNewRun(requestedSeed || pending.seed || randomSeed(), {
-          skipMenu: true,
-          coop: true,
-          names: pending.names,
-        });
-        sound.click();
-        toast('双人合作：轮流出手，攒满默契后释放 ×2 合击', 'good');
-      } else {
-        handleStart(requestedSeed || randomSeed());
-      }
+      handleStart(requestedSeed || randomSeed());
       break;
     }
     case 'open-deck':
@@ -3066,9 +3026,6 @@ document.addEventListener('keydown', (event) => {
       if (event.target.id === 'solo-seed' || event.target.id === 'seed-input') {
         event.preventDefault();
         handleStart();
-      } else if (event.target.id === 'coop-seed') {
-        event.preventDefault();
-        startCoopFromMenu();
       } else if (event.target.id === 'lan-seed') {
         event.preventDefault();
         createLanRoom();

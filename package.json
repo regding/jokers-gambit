@@ -1,6 +1,6 @@
 {
   "name": "jokers-gambit",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "一款原创的 1–2 人扑克 Roguelike，支持本地双人与局域网联机，零依赖可离线游玩。",

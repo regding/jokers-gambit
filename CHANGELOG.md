@@ -2,6 +2,30 @@
 
 All notable changes to Joker's Gambit are documented here.
 
+## [1.2.0] — 2026-12-14
+
+Phone-first UI and LAN-only multiplayer.
+
+### Mobile interface
+
+- Dedicated phone layout with a fixed 56px top bar, safe-area padding and
+  touch-sized controls.
+- Table becomes a single-screen layout: desktop blind panel hidden, compact
+  score/HUD, 8 cards fitting on one row, horizontally scrollable companion and
+  consumable panels, and an always-visible action bar.
+- Mobile table hint shows the target and selection state in the felt area.
+- Joker row compacts to filled jokers only and hides table reorder arrows;
+  shopping becomes a 2-column grid with the controls below the cards.
+- Mobile menu, select screen, modal sizing and LAN room form are compacted.
+- Verified at 390x844, 360x640 and 430x932 with no horizontal page overflow.
+
+### Multiplayer scope
+
+- Removed the local same-screen co-op entry. Multiplayer is now LAN only.
+- Legacy local co-op saves are ignored with a clear message; current solo saves
+  continue to work.
+- Help, README and design docs now describe only LAN co-op.
+
 ## [1.1.0] — 2026-12-12
 
 Two-player co-op, local and over LAN.

@@ -1,7 +1,7 @@
 # Public Release Review
 
-Date: 2026-12-09
-Scope: converting the private prototype into a public GitHub repository.
+Date: 2026-12-14
+Scope: public release; mobile-first UI; LAN-only multiplayer update.
 
 ## Content and IP review
 
